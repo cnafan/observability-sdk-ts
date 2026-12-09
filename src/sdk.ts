@@ -43,7 +43,8 @@ import {
   type ResourceMetrics,
   type InstrumentType,
 } from "@opentelemetry/sdk-metrics";
-import { defaultResource, resourceFromAttributes } from "@opentelemetry/resources";
+import { defaultResource, detectResources, envDetector, resourceFromAttributes } from "@opentelemetry/resources";
+import { randomUUID } from "node:crypto";
 import {
   BatchSpanProcessor,
   TracerProvider,
@@ -267,7 +268,13 @@ export class ObservabilitySdk {
     this.spanExporter = new SwitchingSpanExporter(exporters.traces, this.failures);
     this.metricExporter = new SwitchingMetricExporter(exporters.metrics, this.failures);
     this.logExporter = new SwitchingLogExporter(exporters.logs, this.failures);
-    const resource = defaultResource().merge(resourceFromAttributes({ "service.name": config.serviceName }));
+    const detected = detectResources({ detectors: [envDetector] });
+    const suppliedId = detected.attributes["service.instance.id"];
+    const instanceId = typeof suppliedId === "string" && suppliedId.trim() && suppliedId.length <= 200
+      ? suppliedId : randomUUID();
+    const resource = defaultResource().merge(detected).merge(resourceFromAttributes({
+      "service.name": config.serviceName, "service.instance.id": instanceId,
+    }));
     this.traceProvider = new TracerProvider({
       resource,
       spanProcessors: [new BatchSpanProcessor({
