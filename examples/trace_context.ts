@@ -27,6 +27,8 @@ const client = observe.trace("SendMessage", SignalKind.CLIENT, { "operation.name
 await client.makeCurrent(() => TraceContextPropagation.inject(headers));
 client.end();
 
+// For callback- or executor-based async work, use wrapConsumer, wrapBiConsumer,
+// or wrapExecutor. wrapExecutor captures the active context at each execute().
 await TraceContextPropagation.runWithExtracted(headers, async () => {
   const server = observe.trace("SendMessage", SignalKind.SERVER, { "operation.name": "SendMessage" });
   server.ok();

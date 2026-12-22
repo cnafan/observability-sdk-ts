@@ -33,7 +33,7 @@ await workflowSpan.makeCurrent(async () => {
   const step = observe.trace("step.collect", SignalKind.INTERNAL, {
     "workflow.step.name": "collect",
     "workflow.step.id": "collect-1",
-    "workflow.step.status": "completed",
+    "workflow.step.status": "success",
     "workflow.step.owner_agent": "collector-agent",
   });
   observe.metric("step.duration", 0.05, { "workflow.step.status": "success", "gen_ai.agent.name": "collector-agent" }, step);
@@ -41,7 +41,7 @@ await workflowSpan.makeCurrent(async () => {
   observe.log("step", LogSeverity.INFO, "Step completed", {
     "workflow.step.name": "collect",
     "workflow.step.id": "collect-1",
-    "workflow.step.status": "completed",
+    "workflow.step.status": "success",
     "workflow.step.owner_agent": "collector-agent",
   }, { span: step });
   step.ok();

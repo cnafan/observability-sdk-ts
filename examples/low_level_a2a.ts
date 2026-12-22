@@ -31,6 +31,8 @@ const sdk = ObservabilitySdk.start({
   captureA2aPayloads: false,
 });
 const observe = sdk.observe();
+// sdk and observe expose the same providers. SDK-created telemetry uses the
+// "a2at.observability" scope; this third-party tracer uses its own scope name.
 const officialTracer = sdk.getTracerProvider().getTracer("official-a2a");
 
 // Enrich and borrow a span created by an external A2A implementation.
@@ -50,6 +52,7 @@ endSpan.end();
 cancelScope.dispose();
 
 // Persist only the validated W3C trace carrier with a durable task.
+// The host owns authentication, task matching, expiry, and idempotency.
 const client = observe.trace("SendMessage", SignalKind.CLIENT, { "extension.name": "task-t", "task.type": "diagnosis" });
 const saved = TaskTraceContext.capture(client.context);
 if (saved) {
