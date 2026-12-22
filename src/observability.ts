@@ -19,26 +19,73 @@
 
 import {
   context,
-  ROOT_CONTEXT,
   SeverityNumber,
   SpanKind,
   trace,
+  type AttributeValue,
   type Context,
   type Logger,
   type Meter,
+  type Span,
   type Tracer,
 } from "@opentelemetry/api";
-import type { AttributeValue, SpanAttributes } from "@opentelemetry/api";
-import { clean, convertGeneralLogAttributes, metricShortName, selectExtension, validateAttributes } from "./_attributes.js";
-import { SIGNAL_CATALOG, type MetricDefinition, type SignalCatalog, type SignalDefinition } from "./definitions.js";
+import {
+  clean,
+  cleanPayload,
+  convertAttributes,
+  convertGeneralLogAttributes,
+  convertSignal,
+  metricShortName,
+  removeA2aPayloads,
+  selectExtension,
+} from "./_attributes.js";
+import {
+  resolveSpanDefinition,
+  SIGNAL_CATALOG,
+  type MetricDefinition,
+  type SignalCatalog,
+  type SignalDefinition,
+} from "./definitions.js";
 import { LogSeverity, SignalKind } from "./enums.js";
-import { ObservationSpan } from "./span.js";
+import { noopObservationSpan, ObservationSpan } from "./span.js";
+import { rejectionReason, ValidationFailure, warnRejected } from "./validation.js";
 
-const DIAGNOSTICS = { warn: (message: string) => console.warn(message) };
+const A2AT_PREFIX = "gen_ai.agent.a2at.";
+const A2A_OPERATION_NAME = "gen_ai.agent.a2a.operation.name";
+
+/** Policy options applied when validating and exporting signals. */
+export interface ObservabilityPolicy {
+  /** Export A2A request/response attributes and message bodies. Defaults to true. */
+  captureA2aPayloads?: boolean;
+  /** Redact credentials and URL details. Defaults to false. */
+  redactSensitiveData?: boolean;
+}
+
+/** Optional target for metric-to-trace correlation. */
+export interface MetricOptions {
+  span?: ObservationSpan | null;
+  context?: Context;
+}
+
+/** Optional destination for structured logs. */
+export interface LogOptions {
+  span?: ObservationSpan;
+  context?: Context;
+}
+
+/** Optional fields for general OpenTelemetry log records. */
+export interface LogRecordOptions {
+  eventName?: string;
+  timestamp?: Date;
+  exception?: Error;
+  context?: Context;
+}
 
 export class Observability {
   private readonly histograms = new Map<string, ReturnType<Meter["createHistogram"]>>();
   private readonly counters = new Map<string, ReturnType<Meter["createCounter"]>>();
+  private readonly captureA2aPayloads: boolean;
+  private readonly redactSensitiveData: boolean;
 
   constructor(
     private readonly tracer: Tracer,
@@ -46,7 +93,10 @@ export class Observability {
     private readonly logger: Logger,
     private readonly enabled: () => boolean,
     private readonly catalog: SignalCatalog = SIGNAL_CATALOG,
+    policy: ObservabilityPolicy = {},
   ) {
+    this.captureA2aPayloads = policy.captureA2aPayloads ?? true;
+    this.redactSensitiveData = policy.redactSensitiveData ?? false;
     for (const definition of catalog.metrics.values()) {
       if (definition.histogram) {
         this.histograms.set(definition.name, meter.createHistogram(definition.name, { unit: definition.unit }));
@@ -56,163 +106,290 @@ export class Observability {
     }
   }
 
+  /** Returns whether the facade currently accepts new signals. */
+  isEnabled(): boolean {
+    return this.enabled();
+  }
+
+  /**
+   * Adds configured A2A/A2A-T attributes to an existing recording span. The
+   * caller owns the span lifecycle; this method neither creates nor ends it.
+   */
+  enrichA2ASpan(span: Span, name: string, attributes: Readonly<Record<string, unknown>>): boolean {
+    if (!this.enabled() || !span || typeof span.isRecording !== "function" || !span.isRecording()) return false;
+    if (typeof name !== "string" || !this.catalog.a2a.traceNames.has(name)) return false;
+    try {
+      const extension = selectExtension(attributes, this.catalog.spans, this.catalog);
+      const definition = resolveSpanDefinition(this.catalog, name, extension);
+      const converted = convertSignal(attributes, "S", definition, false, this.redactSensitiveData, this.catalog);
+      span.setAttributes(removeA2aPayloads(converted, this.captureA2aPayloads, this.catalog));
+      return true;
+    } catch (error) {
+      console.warn(`A2A span attributes rejected reason=${rejectionReason(error)}`);
+      return false;
+    }
+  }
+
+  /**
+   * Borrows a recording A2A span for APIs that require an ObservationSpan.
+   * Closing the returned handle never ends the underlying span.
+   */
+  borrowA2ASpan(
+    span: Span,
+    name: string,
+    attributes: Readonly<Record<string, unknown>>,
+  ): ObservationSpan | undefined {
+    if (!this.enabled() || !span || typeof span.isRecording !== "function" || !span.isRecording()) return undefined;
+    if (typeof name !== "string" || !this.catalog.a2a.traceNames.has(name)) return undefined;
+    try {
+      const extension = selectExtension(attributes, this.catalog.spans, this.catalog);
+      const definition = resolveSpanDefinition(this.catalog, name, extension);
+      const spanContext = trace.setSpan(context.active(), span);
+      return new ObservationSpan(
+        span,
+        spanContext,
+        definition,
+        this.catalog,
+        this.captureA2aPayloads,
+        this.redactSensitiveData,
+        false,
+      );
+    } catch (error) {
+      console.warn(`A2A span handle rejected reason=${rejectionReason(error)}`);
+      return undefined;
+    }
+  }
+
+  /**
+   * Starts a trace span with the current context as its parent. Streaming and
+   * subscription event/end spans use the explicit parent or current context as
+   * an ordinary parent; they are not root spans with links.
+   */
   trace(
     name: string,
     kind: SignalKind | `${SpanKind}` | string,
     attributes: Readonly<Record<string, unknown>> = {},
     parent?: ObservationSpan,
   ): ObservationSpan {
-    const currentContext = context.active();
-    if (!this.enabled()) return new ObservationSpan(undefined, currentContext, undefined, this.catalog);
+    const current = context.active();
+    if (!this.enabled()) return noopObservationSpan(this.catalog);
     try {
-      if (typeof name !== "string" || !name) throw new TypeError("span name is required");
-      if (parent !== undefined && !(parent instanceof ObservationSpan)) throw new TypeError("parent must be an ObservationSpan");
+      if (typeof name !== "string") throw new ValidationFailure("INVALID_ARGUMENT");
+      if (parent !== undefined && parent !== null && !(parent instanceof ObservationSpan)) {
+        throw new ValidationFailure("INVALID_ARGUMENT");
+      }
       const spanKind = spanKindFrom(kind);
       const isA2a = this.catalog.a2a.traceNames.has(name);
-      const isLinkedSpan = name === this.catalog.a2a.streamEvent
-        || name === this.catalog.a2a.streamError
-        || name === this.catalog.a2a.subscribeEvent
-        || name === this.catalog.a2a.subscribeEnd;
-      const usesEventAttributes = name === this.catalog.a2a.streamEvent || name === this.catalog.a2a.subscribeEvent;
-      let definition: SignalDefinition | undefined;
+      let definition: SignalDefinition;
       if (isA2a) {
-        if (spanKind !== SpanKind.CLIENT && spanKind !== SpanKind.SERVER) throw new TypeError("A2A spans require CLIENT or SERVER kind");
-        if (this.catalog.a2a.clientOnlyTraces.has(name) && spanKind !== SpanKind.CLIENT) throw new TypeError("A2A trace is client-only");
-        if (this.catalog.a2a.serverOnlyTraces.has(name) && spanKind !== SpanKind.SERVER) throw new TypeError("A2A trace is server-only");
-        const extension = selectExtension(attributes, this.catalog.spans, this.catalog);
-        if (extension) {
-          if (name !== this.catalog.a2a.message && name !== this.catalog.a2a.stream) throw new TypeError("A2A extension attributes are only supported on message traces");
-          definition = {
-            ...(extension.extension ? { extension: extension.extension } : {}),
-            allowed: new Set([...this.catalog.a2a.span.allowed, ...extension.allowed]),
-            required: extension.required,
-          };
-        } else {
-          definition = usesEventAttributes ? this.catalog.a2a.streamEventSpan : this.catalog.a2a.span;
+        const clientOnly = this.catalog.a2a.clientOnlyTraces.has(name);
+        const serverOnly = this.catalog.a2a.serverOnlyTraces.has(name);
+        if (
+          (clientOnly && spanKind !== SpanKind.CLIENT) ||
+          (serverOnly && spanKind !== SpanKind.SERVER) ||
+          (!clientOnly && !serverOnly && spanKind !== SpanKind.CLIENT && spanKind !== SpanKind.SERVER)
+        ) {
+          throw new ValidationFailure("INVALID_KIND");
         }
+        const extension = selectExtension(attributes, this.catalog.spans, this.catalog);
+        definition = resolveSpanDefinition(this.catalog, name, extension);
       } else {
-        if (spanKind !== SpanKind.INTERNAL) throw new TypeError("Workflow and agent spans require INTERNAL kind");
-        definition = this.catalog.namedTrace(name);
-        if (!definition) throw new TypeError("unknown span name");
+        if (spanKind !== SpanKind.INTERNAL) throw new ValidationFailure("INVALID_KIND");
+        const named = this.catalog.namedTrace(name);
+        if (!named) throw new ValidationFailure("UNKNOWN_SIGNAL");
+        definition = named;
       }
-      const converted = validateAttributes(attributes, "S", definition, this.catalog);
-      const parentContext = parent?.context ?? currentContext;
-      const links = isLinkedSpan ? getStreamLinks(parent, currentContext) : [];
-      const spanParentContext = isLinkedSpan ? ROOT_CONTEXT : parentContext;
-      const span = this.tracer.startSpan(name, {
-        kind: spanKind,
-        attributes: converted as SpanAttributes,
-        ...(links.length ? { links } : {}),
-      }, spanParentContext);
-      const spanContext = trace.setSpan(spanParentContext, span);
-      return new ObservationSpan(span, spanContext, definition, this.catalog);
-    } catch {
-      DIAGNOSTICS.warn("Observation trace rejected");
-      return new ObservationSpan(undefined, currentContext, undefined, this.catalog);
+      const converted = removeA2aPayloads(
+        convertSignal(attributes, "S", definition, true, this.redactSensitiveData, this.catalog),
+        this.captureA2aPayloads,
+        this.catalog,
+      );
+      const parentContext = parent ? parent.context : current;
+      const span = this.tracer.startSpan(
+        name,
+        { kind: spanKind, attributes: converted },
+        parentContext,
+      );
+      return new ObservationSpan(
+        span,
+        trace.setSpan(parentContext, span),
+        definition,
+        this.catalog,
+        this.captureA2aPayloads,
+        this.redactSensitiveData,
+        true,
+      );
+    } catch (error) {
+      warnRejected("trace", error);
+      return noopObservationSpan(this.catalog);
     }
   }
 
   /**
-   * Records a metric sample, optionally supplying the span context.
-   * The current OpenTelemetry JS Metrics SDK accepts this context but does not export Exemplars.
+   * Records a configured counter or histogram value. The fourth argument may
+   * be an ObservationSpan (PR4 form) or an options object with span/context.
+   * Invalid values and dimensions are rejected without throwing.
    */
-  metric(metricId: string, value: number, attributes: Readonly<Record<string, unknown>> = {}, span?: ObservationSpan): void {
+  metric(
+    metricId: string,
+    value: number,
+    attributes: Readonly<Record<string, unknown>> = {},
+    spanOrOptions?: ObservationSpan | MetricOptions | null,
+  ): void {
     if (!this.enabled()) return;
     try {
-      if (typeof metricId !== "string" || !metricId) throw new TypeError("metric name is required");
-      if (span !== undefined && !(span instanceof ObservationSpan)) throw new TypeError("span must be an ObservationSpan");
-      const definition = this.metricDefinition(metricId);
-      if (!definition) throw new TypeError("unknown metric");
-      if (metricId.startsWith("gen_ai.agent.a2at.") && definition.a2a) throw new TypeError("A2A metric names do not use the A2A-T prefix");
-      if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new TypeError("metric value must be finite and non-negative");
-      if (definition.integer && !Number.isSafeInteger(value)) throw new TypeError("metric value must be a safe integer");
-
-      const converted = validateAttributes(attributes, "M", undefined, this.catalog, { allowed: definition.allowed });
-      const supplied = new Set<string>();
-      for (const key of definition.allowed) {
-        const declaredName = this.catalog.attributes.get(key)?.name;
-        if (declaredName && Object.hasOwn(converted, declaredName)) supplied.add(key);
+      if (typeof metricId !== "string" || typeof value !== "number") throw new ValidationFailure("INVALID_ARGUMENT");
+      let targetContext: Context = context.active();
+      if (spanOrOptions instanceof ObservationSpan) {
+        targetContext = spanOrOptions.context;
+      } else if (spanOrOptions !== undefined && spanOrOptions !== null) {
+        if (typeof spanOrOptions !== "object" || Array.isArray(spanOrOptions)) throw new ValidationFailure("INVALID_ARGUMENT");
+        const options = spanOrOptions as MetricOptions;
+        if (options.span !== undefined && options.span !== null) {
+          if (!(options.span instanceof ObservationSpan)) throw new ValidationFailure("INVALID_ARGUMENT");
+          targetContext = options.span.context;
+        } else if (options.context !== undefined && options.context !== null) {
+          if (!isContext(options.context)) throw new ValidationFailure("INVALID_ARGUMENT");
+          targetContext = options.context;
+        }
       }
-      if ([...definition.required].some((key) => !supplied.has(key))) throw new TypeError("required metric dimension is missing");
-      const metricAttributes = { ...converted } as Record<string, AttributeValue>;
-      if (definition.a2a) metricAttributes["gen_ai.system"] = "a2a";
-      if (definition.histogram) this.histograms.get(definition.name)?.record(value, metricAttributes, span?.context);
-      else this.counters.get(definition.name)?.add(value, metricAttributes, span?.context);
-    } catch {
-      DIAGNOSTICS.warn("Observation metric rejected");
+      const definition = this.metricDefinition(metricId);
+      if (!definition || (metricId.startsWith(A2AT_PREFIX) && definition.a2a)) {
+        throw new ValidationFailure("UNKNOWN_SIGNAL");
+      }
+      if (!Number.isFinite(value) || value < 0) throw new ValidationFailure("INVALID_ARGUMENT");
+      if (definition.integer && !Number.isSafeInteger(value)) throw new ValidationFailure("INVALID_ARGUMENT");
+      let converted = convertAttributes(attributes, "M", definition.allowed, this.redactSensitiveData, this.catalog);
+      if (definition.a2a) {
+        if (!Object.hasOwn(converted, A2A_OPERATION_NAME)) throw new ValidationFailure("MISSING_REQUIRED_ATTRIBUTE");
+        converted = { ...converted, "gen_ai.system": "a2a" };
+      } else {
+        for (const required of definition.required) {
+          const declaredName = this.catalog.attributes.get(required)?.name ?? A2AT_PREFIX + required;
+          const requiredValue = converted[declaredName];
+          if (requiredValue === undefined || (typeof requiredValue === "string" && !requiredValue.trim())) {
+            throw new ValidationFailure("MISSING_REQUIRED_ATTRIBUTE");
+          }
+        }
+      }
+      if (definition.histogram) {
+        this.histograms.get(definition.name)?.record(value, converted, targetContext);
+      } else {
+        this.counters.get(definition.name)?.add(value, converted, targetContext);
+      }
+    } catch (error) {
+      warnRejected("metric", error);
     }
   }
 
+  /** Emits a structured log record using the supplied span, context, or current context. */
   log(
     name: string,
     severity: LogSeverity | `${LogSeverity}` | string,
     body: string,
     attributes: Readonly<Record<string, unknown>> = {},
-    options: { span?: ObservationSpan; context?: Context } = {},
+    options: LogOptions = {},
   ): void {
     if (!this.enabled()) return;
     try {
-      if (typeof name !== "string" || !name || typeof body !== "string") throw new TypeError("log name and body are required");
-      if (options.span && options.context) throw new TypeError("provide span or context, not both");
-      const normalizedSeverity = String(severity).toUpperCase() as LogSeverity;
-      const severityNumber = SEVERITY_NUMBERS[normalizedSeverity];
-      if (severityNumber === undefined) throw new TypeError("unsupported log severity");
+      if (typeof name !== "string" || typeof body !== "string") throw new ValidationFailure("INVALID_ARGUMENT");
+      const opts = options ?? {};
+      if (typeof opts !== "object" || Array.isArray(opts)) throw new ValidationFailure("INVALID_ARGUMENT");
+      const spanOption = opts.span ?? undefined;
+      const contextOption = opts.context ?? undefined;
+      if (spanOption !== undefined && contextOption !== undefined) throw new ValidationFailure("INVALID_ARGUMENT");
+      if (spanOption !== undefined && !(spanOption instanceof ObservationSpan)) {
+        throw new ValidationFailure("INVALID_ARGUMENT");
+      }
+      if (contextOption !== undefined && !isContext(contextOption)) throw new ValidationFailure("INVALID_ARGUMENT");
+      const { number: severityNumber, text: severityText } = severityFrom(severity);
       let definition: SignalDefinition | undefined;
-      if (name === this.catalog.messageLog) {
+      const isMessage = name === this.catalog.messageLog;
+      if (isMessage) {
         definition = selectExtension(attributes, this.catalog.logs, this.catalog);
-        if (!definition) throw new TypeError("message logs require a supported extension");
+        if (!definition) throw new ValidationFailure("INVALID_EXTENSION");
       } else {
         definition = this.catalog.namedLog(name);
-        if (!definition) throw new TypeError("unknown log name");
+        if (!definition) throw new ValidationFailure("UNKNOWN_SIGNAL");
       }
-      const converted = validateAttributes(attributes, "L", definition, this.catalog);
-      const logContext = options.span?.context ?? options.context;
+      const converted = removeA2aPayloads(
+        convertSignal(attributes, "L", definition, true, this.redactSensitiveData, this.catalog),
+        this.captureA2aPayloads,
+        this.catalog,
+      );
+      const logContext = spanOption ? spanOption.context : contextOption ?? context.active();
+      const logBody = isMessage
+        ? (this.captureA2aPayloads ? cleanPayload(body, this.redactSensitiveData) : "[REDACTED]")
+        : clean(body, this.redactSensitiveData);
       this.logger.emit({
         eventName: name,
         severityNumber,
-        severityText: normalizedSeverity,
-        body: clean(body),
+        severityText,
+        body: logBody,
         attributes: converted,
-        ...(logContext ? { context: logContext } : {}),
+        context: logContext,
       });
-    } catch {
-      DIAGNOSTICS.warn("Observation log rejected");
+    } catch (error) {
+      warnRejected("log", error);
     }
   }
 
+  /**
+   * Emits a general OpenTelemetry log record without applying a structured
+   * signal schema. Sensitive keys are masked only when redaction is enabled.
+   */
   logRecord(
     severity: LogSeverity | `${LogSeverity}` | string,
     body: string,
-    attributes: Readonly<Record<string, unknown>> = {},
-    options: { eventName?: string; timestamp?: Date; exception?: Error; context?: Context } = {},
+    attributes: Readonly<Record<string, unknown>> | null = {},
+    options: LogRecordOptions = {},
   ): void {
     if (!this.enabled()) return;
     try {
-      if (typeof body !== "string") throw new TypeError("log body is required");
-      if (options.eventName !== undefined && typeof options.eventName !== "string") throw new TypeError("event name must be a string");
-      if (options.timestamp !== undefined && (!(options.timestamp instanceof Date) || Number.isNaN(options.timestamp.valueOf()))) {
-        throw new TypeError("timestamp must be a valid Date");
+      if (typeof body !== "string") throw new ValidationFailure("INVALID_ARGUMENT");
+      const opts = options ?? {};
+      if (typeof opts !== "object" || Array.isArray(opts)) throw new ValidationFailure("INVALID_ARGUMENT");
+      const { number: severityNumber, text: severityText } = severityFrom(severity);
+      if (opts.eventName !== undefined && opts.eventName !== null && typeof opts.eventName !== "string") {
+        throw new ValidationFailure("INVALID_ARGUMENT");
       }
-      if (options.exception !== undefined && !(options.exception instanceof Error)) throw new TypeError("exception must be an Error");
-      const normalizedSeverity = String(severity).toUpperCase() as LogSeverity;
-      const severityNumber = SEVERITY_NUMBERS[normalizedSeverity];
-      if (severityNumber === undefined) throw new TypeError("unsupported log severity");
-      const converted = convertGeneralLogAttributes(attributes) as Record<string, AttributeValue>;
-      if (options.exception) {
-        converted["exception.type"] = options.exception.constructor.name;
-        converted["exception.message"] = clean(options.exception.toString());
+      if (
+        opts.timestamp !== undefined && opts.timestamp !== null &&
+        (!(opts.timestamp instanceof Date) || Number.isNaN(opts.timestamp.valueOf()))
+      ) {
+        throw new ValidationFailure("INVALID_ARGUMENT");
+      }
+      if (opts.exception !== undefined && opts.exception !== null && !(opts.exception instanceof Error)) {
+        throw new ValidationFailure("INVALID_ARGUMENT");
+      }
+      if (opts.context !== undefined && opts.context !== null && !isContext(opts.context)) {
+        throw new ValidationFailure("INVALID_ARGUMENT");
+      }
+      const converted = convertGeneralLogAttributes(attributes, this.redactSensitiveData) as Record<string, AttributeValue>;
+      if (opts.exception) {
+        const exceptionType = opts.exception.constructor?.name || opts.exception.name || "Error";
+        const exceptionMessage = typeof opts.exception.message === "string" ? opts.exception.message : "";
+        converted["exception.type"] = exceptionType;
+        converted["exception.message"] = clean(
+          exceptionMessage ? `${exceptionType}: ${exceptionMessage}` : exceptionType,
+          this.redactSensitiveData,
+        );
+      }
+      let eventName: string | undefined;
+      if (opts.eventName !== undefined && opts.eventName !== null && opts.eventName.trim()) {
+        eventName = clean(opts.eventName, this.redactSensitiveData);
       }
       this.logger.emit({
-        ...(options.eventName?.trim() ? { eventName: clean(options.eventName) } : {}),
-        ...(options.timestamp ? { timestamp: options.timestamp } : {}),
+        ...(eventName !== undefined ? { eventName } : {}),
+        ...(opts.timestamp !== undefined && opts.timestamp !== null ? { timestamp: opts.timestamp } : {}),
         severityNumber,
-        severityText: normalizedSeverity,
-        body: clean(body),
+        severityText,
+        body: clean(body, this.redactSensitiveData),
         attributes: converted,
-        context: options.context ?? context.active(),
+        context: opts.context ?? context.active(),
       });
-    } catch {
-      DIAGNOSTICS.warn("Observation general log rejected");
+    } catch (error) {
+      warnRejected("general_log", error);
     }
   }
 
@@ -225,23 +402,35 @@ export class Observability {
   }
 }
 
-function spanKindFrom(kind: SignalKind | string): SpanKind {
-  const normalized = String(kind).toUpperCase();
-  switch (normalized) {
+function isContext(value: unknown): value is Context {
+  return typeof value === "object" && value !== null &&
+    typeof (value as Context).getValue === "function" &&
+    typeof (value as Context).setValue === "function" &&
+    typeof (value as Context).deleteValue === "function";
+}
+
+function spanKindFrom(kind: unknown): SpanKind {
+  if (typeof kind === "number") {
+    switch (kind) {
+      case SpanKind.INTERNAL:
+      case SpanKind.SERVER:
+      case SpanKind.CLIENT:
+      case SpanKind.PRODUCER:
+      case SpanKind.CONSUMER:
+        return kind;
+      default:
+        throw new ValidationFailure("INVALID_KIND");
+    }
+  }
+  if (typeof kind !== "string") throw new ValidationFailure("INVALID_KIND");
+  switch (kind.toUpperCase()) {
     case SignalKind.INTERNAL: return SpanKind.INTERNAL;
     case SignalKind.CLIENT: return SpanKind.CLIENT;
     case SignalKind.SERVER: return SpanKind.SERVER;
     case SignalKind.PRODUCER: return SpanKind.PRODUCER;
     case SignalKind.CONSUMER: return SpanKind.CONSUMER;
-    default: throw new TypeError("unsupported span kind");
+    default: throw new ValidationFailure("INVALID_KIND");
   }
-}
-
-function getStreamLinks(parent: ObservationSpan | undefined, currentContext: Context) {
-  const candidate = parent ? parent.spanContextInfo : trace.getSpan(currentContext)?.spanContext();
-  return candidate?.traceId && candidate.spanId && candidate.traceId !== "00000000000000000000000000000000" && candidate.spanId !== "0000000000000000"
-    ? [{ context: candidate }]
-    : [];
 }
 
 const SEVERITY_NUMBERS: Readonly<Record<LogSeverity, SeverityNumber>> = {
@@ -252,3 +441,11 @@ const SEVERITY_NUMBERS: Readonly<Record<LogSeverity, SeverityNumber>> = {
   [LogSeverity.ERROR]: SeverityNumber.ERROR,
   [LogSeverity.FATAL]: SeverityNumber.FATAL,
 };
+
+function severityFrom(severity: unknown): { number: SeverityNumber; text: LogSeverity } {
+  if (typeof severity !== "string") throw new ValidationFailure("INVALID_ARGUMENT");
+  const text = severity.toUpperCase() as LogSeverity;
+  const number = SEVERITY_NUMBERS[text];
+  if (number === undefined) throw new ValidationFailure("INVALID_ARGUMENT");
+  return { number, text };
+}

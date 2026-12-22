@@ -19,18 +19,37 @@
 
 import type { AttributeValue, Attributes } from "@opentelemetry/api";
 import { SIGNAL_CATALOG, shortName, type SignalCatalog, type SignalDefinition } from "./definitions.js";
+import { ValidationFailure } from "./validation.js";
 
 const A2AT_PREFIX = "gen_ai.agent.a2at.";
 const URL_PATTERN = /https?:\/\/[^\s<>"']+/gi;
 const QUOTED_CREDENTIAL = /((?:token|password|passwd|secret|api[_-]?key|authorization)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi;
 const CREDENTIAL = /(bearer\s+)[^\s,;"']+|((?:token|password|passwd|secret|api[_-]?key|authorization)["']?\s*[:=]\s*["']?(?:bearer\s+)?)[^\s,;"']+/gi;
+const SENSITIVE_KEY = /(?:^|[._-])(?:authorization|token|password|passwd|secret|api[_-]?key)(?:$|[._-])/i;
 
-export function clean(value: string): string {
-  const cleaned = value
-    .replace(QUOTED_CREDENTIAL, "$1[REDACTED]")
+/**
+ * Truncates to 2048 characters and, when redaction is enabled, removes common
+ * credentials and URL query/user information. Redaction is opt-in.
+ */
+export function clean(value: string, redact = true): string {
+  return cleanWithLimit(value, 2048, false, redact);
+}
+
+/**
+ * Payload sanitizer for A2A message bodies and request/response attributes.
+ * Retains up to 16384 characters and keeps surrounding quotes when masking.
+ */
+export function cleanPayload(value: string, redact = true): string {
+  return cleanWithLimit(value, 16384, true, redact);
+}
+
+function cleanWithLimit(value: string, limit: number, preserveQuotes: boolean, redact: boolean): string {
+  if (!redact) return value.length <= limit ? value : value.slice(0, limit);
+  const masked = value
+    .replace(QUOTED_CREDENTIAL, (_match, prefix: string) => `${prefix}${preserveQuotes ? '"[REDACTED]"' : "[REDACTED]"}`)
     .replace(CREDENTIAL, "$1$2[REDACTED]")
     .replace(URL_PATTERN, (match) => cleanUrl(match));
-  return cleaned.slice(0, 2048);
+  return masked.length <= limit ? masked : masked.slice(0, limit);
 }
 
 function cleanUrl(value: string): string {
@@ -43,60 +62,62 @@ function cleanUrl(value: string): string {
   }
 }
 
+/** Selects an extension definition from the extension.name attribute, if present. */
 export function selectExtension(
-  attributes: Readonly<Record<string, unknown>>,
+  attributes: Readonly<Record<string, unknown>> | null | undefined,
   definitions: ReadonlyMap<string, SignalDefinition>,
   catalog: SignalCatalog = SIGNAL_CATALOG,
 ): SignalDefinition | undefined {
+  if (attributes === null || attributes === undefined || typeof attributes !== "object" || Array.isArray(attributes)) {
+    throw new ValidationFailure("INVALID_ARGUMENT");
+  }
   let found = false;
   let extensionValue: unknown;
   for (const [rawKey, value] of Object.entries(attributes)) {
     if (shortName(rawKey, catalog) === "extension.name") {
-      if (found) throw new TypeError("duplicate extension.name");
+      if (found) throw new ValidationFailure("INVALID_VALUE");
       found = true;
       extensionValue = value;
     }
   }
   if (!found) return undefined;
-  if (typeof extensionValue !== "string") throw new TypeError("extension.name must be a string");
-  return definitions.get(extensionValue.toLowerCase());
+  if (typeof extensionValue !== "string") throw new ValidationFailure("INVALID_VALUE");
+  const definition = definitions.get(extensionValue.toLowerCase());
+  if (!definition) throw new ValidationFailure("INVALID_EXTENSION");
+  return definition;
 }
 
-export function validateAttributes(
-  attributes: Readonly<Record<string, unknown>> | undefined,
+/**
+ * Validates and converts structured signal attributes, mirroring the Java
+ * AttributesConverter. Attributes not present in the schema are rejected.
+ */
+export function convertAttributes(
+  input: Readonly<Record<string, unknown>> | null | undefined,
   signal: "S" | "M" | "L",
-  definition: SignalDefinition | undefined,
+  allowed: ReadonlySet<string> | undefined,
+  redact: boolean,
   catalog: SignalCatalog = SIGNAL_CATALOG,
-  options: { requireFields?: boolean; allowed?: ReadonlySet<string> } = {},
-): Attributes {
-  const input = attributes ?? {};
-  if (typeof input !== "object" || input === null || Array.isArray(input)) throw new TypeError("attributes must be a mapping");
-
+): Record<string, AttributeValue> {
+  if (input === null || input === undefined || typeof input !== "object" || Array.isArray(input)) {
+    throw new ValidationFailure("INVALID_ARGUMENT");
+  }
   const converted: Record<string, AttributeValue> = {};
   const seen = new Set<string>();
-  const shortValues = new Map<string, unknown>();
   for (const [rawKey, value] of Object.entries(input)) {
+    if (typeof rawKey !== "string") throw new ValidationFailure("INVALID_ATTRIBUTE");
     const key = shortName(rawKey, catalog);
-    const attribute = catalog.attributes.get(key);
-    if (!attribute) throw new TypeError("unknown attribute");
-    if (rawKey !== key && rawKey !== attribute.name) throw new TypeError("attribute name must use its short or declared OpenTelemetry form");
-    if (seen.has(key)) throw new TypeError("duplicate attribute");
-    if (!attribute.signals.includes(signal)) throw new TypeError("attribute is not allowed for this signal type");
-    if (options.allowed && !options.allowed.has(key)) throw new TypeError("attribute is not allowed for this signal");
-    const normalized = convertValue(key, value, attribute.valueType, attribute.values);
-    seen.add(key);
-    shortValues.set(key, normalized);
-    converted[attribute.name] = normalized;
-  }
-
-  if (definition) {
-    if ((options.requireFields ?? true) && [...definition.required].some((key) => !seen.has(key))) {
-      throw new TypeError("required attribute is missing");
+    const definition = catalog.attributes.get(key);
+    if (
+      !definition ||
+      (rawKey !== key && rawKey !== definition.name) ||
+      seen.has(key) ||
+      !definition.signals.includes(signal) ||
+      (allowed !== undefined && !allowed.has(key))
+    ) {
+      throw new ValidationFailure("INVALID_ATTRIBUTE");
     }
-    const extension = shortValues.get("extension.name");
-    const taskType = shortValues.get("task.type");
-    if (definition.extension && extension !== definition.extension) throw new TypeError("extension.name does not match the selected extension");
-    if (typeof taskType === "string" && !taskType.trim()) throw new TypeError("task.type must not be blank");
+    seen.add(key);
+    converted[definition.name] = convertValue(key, value, definition.valueType, definition.values, redact);
   }
   return converted;
 }
@@ -106,53 +127,115 @@ function convertValue(
   value: unknown,
   valueType: "string" | "integer" | "boolean" | "string_array",
   allowedValues: ReadonlySet<string>,
+  redact: boolean,
 ): AttributeValue {
   if (valueType === "integer") {
-    if (typeof value !== "number" || !Number.isSafeInteger(value)) throw new TypeError("attribute must be a safe integer");
-    if (key === "parts.number" && value < 0) throw new TypeError("parts.number cannot be negative");
+    if (typeof value !== "number" || !Number.isSafeInteger(value)) throw new ValidationFailure("INVALID_TYPE");
+    if (key === "parts.number" && value < 0) throw new ValidationFailure("INVALID_VALUE");
     return value;
   }
   if (valueType === "boolean") {
-    if (typeof value !== "boolean") throw new TypeError("attribute must be a boolean");
+    if (typeof value !== "boolean") throw new ValidationFailure("INVALID_TYPE");
     return value;
   }
   if (valueType === "string_array") {
-    if (!Array.isArray(value) || value.length === 0 || value.some((item) => typeof item !== "string" || !item.trim())) {
-      throw new TypeError("attribute must be a non-empty string array");
-    }
-    return value.map((item) => clean(item as string));
+    if (!Array.isArray(value) || value.length === 0) throw new ValidationFailure("INVALID_VALUE");
+    return value.map((item) => {
+      if (typeof item !== "string" || !item.trim()) throw new ValidationFailure("INVALID_VALUE");
+      return clean(item, redact);
+    });
   }
-  if (typeof value !== "string") throw new TypeError("attribute must be a string");
+  if (typeof value !== "string") throw new ValidationFailure("INVALID_TYPE");
   let result = value;
   if (allowedValues.size > 0) {
     result = value.toLowerCase();
-    if (!allowedValues.has(result)) throw new TypeError("attribute has an unsupported value");
+    if (!allowedValues.has(result)) throw new ValidationFailure("INVALID_VALUE");
   }
-  if (key === "gen_ai.system" && result !== "a2a") throw new TypeError("gen_ai.system must be a2a");
-  if (key === "operation.name" && !result.trim()) throw new TypeError("operation.name must not be blank");
-  return clean(result);
+  if (key === "gen_ai.system" && result !== "a2a") throw new ValidationFailure("INVALID_VALUE");
+  if (key === "operation.name" && !result.trim()) throw new ValidationFailure("INVALID_VALUE");
+  return key === "request" || key === "response" ? cleanPayload(result, redact) : clean(result, redact);
 }
 
-export function convertGeneralLogAttributes(
-  attributes: Readonly<Record<string, unknown>> | undefined,
-): Attributes {
-  const input = attributes ?? {};
-  if (typeof input !== "object" || input === null || Array.isArray(input)) throw new TypeError("attributes must be a mapping");
+/** Validates attributes against a selected signal definition and its required fields. */
+export function convertSignal(
+  input: Readonly<Record<string, unknown>> | null | undefined,
+  signal: "S" | "M" | "L",
+  definition: SignalDefinition,
+  requireFields: boolean,
+  redact: boolean,
+  catalog: SignalCatalog = SIGNAL_CATALOG,
+): Record<string, AttributeValue> {
+  const attributes = convertAttributes(input, signal, definition.allowed, redact, catalog);
+  if (requireFields) {
+    for (const key of definition.required) {
+      const name = catalog.attributes.get(key)?.name ?? A2AT_PREFIX + key;
+      if (!Object.hasOwn(attributes, name)) throw new ValidationFailure("MISSING_REQUIRED_ATTRIBUTE");
+    }
+  }
+  const extension = attributes[A2AT_PREFIX + "extension.name"];
+  const taskType = attributes[A2AT_PREFIX + "task.type"];
+  if (
+    (extension !== undefined && extension !== definition.extension) ||
+    (taskType !== undefined && typeof taskType === "string" && !taskType.trim())
+  ) {
+    throw new ValidationFailure("INVALID_VALUE");
+  }
+  return attributes;
+}
 
+/** Omits only the A2A request/response attributes after validating the complete input. */
+export function removeA2aPayloads(
+  attributes: Record<string, AttributeValue>,
+  capture: boolean,
+  catalog: SignalCatalog = SIGNAL_CATALOG,
+): Record<string, AttributeValue> {
+  if (capture) return attributes;
+  const requestKey = `${catalog.a2a.attributePrefix}request`;
+  const responseKey = `${catalog.a2a.attributePrefix}response`;
+  if (!Object.hasOwn(attributes, requestKey) && !Object.hasOwn(attributes, responseKey)) return attributes;
+  const filtered: Record<string, AttributeValue> = {};
+  for (const [key, value] of Object.entries(attributes)) {
+    if (key !== requestKey && key !== responseKey) filtered[key] = value;
+  }
+  return filtered;
+}
+
+/**
+ * Converts general (non-schema) log attributes. Sensitive keys are masked as a
+ * whole value when redaction is enabled; supported types are string, boolean,
+ * safe integer, finite number, and string[].
+ */
+export function convertGeneralLogAttributes(
+  input: Readonly<Record<string, unknown>> | null | undefined,
+  redact: boolean,
+): Attributes {
+  if (input === null || input === undefined) return {};
+  if (typeof input !== "object" || Array.isArray(input)) throw new ValidationFailure("INVALID_ARGUMENT");
   const converted = Object.create(null) as Record<string, AttributeValue>;
   for (const [key, value] of Object.entries(input)) {
-    if (!key.trim() || value === null || value === undefined) throw new TypeError("invalid general log attribute");
-    if (typeof value === "string") converted[key] = clean(value);
-    else if (typeof value === "boolean") converted[key] = value;
-    else if (typeof value === "number") {
+    if (typeof key !== "string" || !key.trim() || value === null || value === undefined) {
+      throw new ValidationFailure("INVALID_VALUE");
+    }
+    if (redact && SENSITIVE_KEY.test(key)) {
+      converted[key] = "[REDACTED]";
+    } else if (typeof value === "string") {
+      converted[key] = clean(value, redact);
+    } else if (typeof value === "boolean") {
+      converted[key] = value;
+    } else if (typeof value === "number") {
       if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value))) {
-        throw new TypeError("invalid general log number");
+        throw new ValidationFailure("INVALID_VALUE");
       }
       converted[key] = value;
-    } else if (Array.isArray(value) && value.every((item): item is string => typeof item === "string")) {
-      converted[key] = value.map(clean);
+    } else if (Array.isArray(value)) {
+      const cleaned: string[] = [];
+      for (const item of value) {
+        if (typeof item !== "string") throw new ValidationFailure("INVALID_VALUE");
+        cleaned.push(clean(item, redact));
+      }
+      converted[key] = cleaned;
     } else {
-      throw new TypeError("unsupported general log attribute type");
+      throw new ValidationFailure("INVALID_TYPE");
     }
   }
   return converted;

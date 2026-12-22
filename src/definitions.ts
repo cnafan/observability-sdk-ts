@@ -19,6 +19,7 @@
 
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
+import { ValidationFailure } from "./validation.js";
 
 export interface AttributeDefinition {
   readonly name: string;
@@ -103,11 +104,11 @@ export function loadCatalog(): SignalCatalog {
     if (versions.has(signalName)) throw new Error(`Duplicate signal configuration: ${signalName}`);
     versions.set(signalName, version);
 
-    for (const [key, raw] of Object.entries(mapping(root.attributes ?? {}, `${filename}.attributes`))) {
+    for (const [key, raw] of Object.entries(mapping(root.attributes, `${filename}.attributes`))) {
       const item = mapping(raw, `${filename}.attributes.${key}`);
       const valueType = stringValue(item.type, `${filename}.attributes.${key}.type`).toLowerCase() as AttributeDefinition["valueType"];
       if (!["string", "integer", "boolean", "string_array"].includes(valueType)) throw new Error(`Unsupported attribute type at ${filename}.attributes.${key}`);
-      const values = new Set(stringList(item.values ?? [], `${filename}.attributes.${key}.values`));
+      const values = new Set(Object.hasOwn(item, "values") ? stringList(item.values, `${filename}.attributes.${key}.values`) : []);
       if (values.size > 0 && key !== "extension.name") throw new Error(`Only extension.name may declare values at ${filename}.attributes.${key}`);
       const signals = item.signals ?? "SML";
       if (typeof signals !== "string" || !signals || [...signals].some((char) => !"SML".includes(char))) throw new Error(`Invalid attribute signals at ${filename}.attributes.${key}.signals`);
@@ -124,7 +125,7 @@ export function loadCatalog(): SignalCatalog {
       attributes.set(key, definition);
     }
 
-    for (const [key, raw] of Object.entries(mapping(root.metrics ?? {}, `${filename}.metrics`))) {
+    for (const [key, raw] of Object.entries(mapping(root.metrics, `${filename}.metrics`))) {
       const item = mapping(raw, `${filename}.metrics.${key}`);
       const attributeSpec = mapping(item.attributes, `${filename}.metrics.${key}.attributes`);
       const metricType = stringValue(item.type, `${filename}.metrics.${key}.type`);
@@ -145,7 +146,7 @@ export function loadCatalog(): SignalCatalog {
       }));
     }
 
-    for (const [extension, raw] of Object.entries(mapping(root.extensions ?? {}, `${filename}.extensions`))) {
+    for (const [extension, raw] of Object.entries(mapping(root.extensions, `${filename}.extensions`))) {
       const item = mapping(raw, `${filename}.extensions.${extension}`);
       if (spans.has(extension) || logs.has(extension)) throw new Error(`Duplicate extension: ${extension}`);
       spans.set(extension, signal(item.span_attributes, `${filename}.extensions.${extension}.span_attributes`, extension));
@@ -168,7 +169,7 @@ export function loadCatalog(): SignalCatalog {
       const subscribeEnd = stringValue(special.subscribe_end, specialPath + ".subscribe_end");
       const traceNames = new Set(stringList(protocol.trace_names, protocolPath + ".trace_names"));
       const clientOnlyTraces = new Set(stringList(protocol.client_only_traces, protocolPath + ".client_only_traces"));
-      const serverOnlyTraces = new Set(stringList(protocol.server_only_traces ?? [], protocolPath + ".server_only_traces"));
+      const serverOnlyTraces = new Set(stringList(protocol.server_only_traces, protocolPath + ".server_only_traces"));
       if (![message, stream, streamEvent, streamError, subscribeEvent, subscribeEnd].every((name) => traceNames.has(name))
         || [...clientOnlyTraces].some((name) => !traceNames.has(name))
         || [...serverOnlyTraces].some((name) => !traceNames.has(name) || clientOnlyTraces.has(name))) {
@@ -200,7 +201,6 @@ export function loadCatalog(): SignalCatalog {
       if (Object.hasOwn(item, "attributes")) {
         loadNamedSignals({ [key]: raw }, logPath, namedLogs);
       } else {
-        if (key !== "message") throw new Error("A named log requires attributes at " + itemPath);
         if (messageLog !== undefined) throw new Error("Duplicate message log configuration");
         messageLog = stringValue(item.name, itemPath + ".name");
       }
@@ -222,6 +222,36 @@ export function loadCatalog(): SignalCatalog {
 }
 
 export const SIGNAL_CATALOG = loadCatalog();
+
+/**
+ * Resolves the attribute set for an A2A span, mirroring Java Definitions.span:
+ * message and streaming spans merge the selected extension; streaming event/end
+ * and push-notification spans accept only extension.name; subscription event/end
+ * spans do not support extensions.
+ */
+export function resolveSpanDefinition(
+  catalog: SignalCatalog,
+  name: string,
+  extension: SignalDefinition | undefined,
+): SignalDefinition {
+  const a2a = catalog.a2a;
+  const eventAttributes = name === a2a.streamEvent || name === a2a.subscribeEvent;
+  if (extension === undefined) return eventAttributes ? a2a.streamEventSpan : a2a.span;
+  if (name === a2a.streamEvent || name === a2a.streamError || name === "SendPushNotification") {
+    const base = eventAttributes ? a2a.streamEventSpan : a2a.span;
+    return Object.freeze({
+      ...(extension.extension ? { extension: extension.extension } : {}),
+      allowed: new Set([...base.allowed, "extension.name"]),
+      required: new Set(["extension.name"]),
+    });
+  }
+  if (name !== a2a.message && name !== a2a.stream) throw new ValidationFailure("INVALID_EXTENSION");
+  return Object.freeze({
+    ...(extension.extension ? { extension: extension.extension } : {}),
+    allowed: new Set([...a2a.span.allowed, ...extension.allowed]),
+    required: extension.required,
+  });
+}
 
 export function shortName(name: string, catalog: SignalCatalog = SIGNAL_CATALOG): string {
   if (name.startsWith(catalog.a2a.attributePrefix)) return name.slice(catalog.a2a.attributePrefix.length);
