@@ -35,7 +35,8 @@ const span = observe.trace("SendMessage", SignalKind.CLIENT, {
 await span.makeCurrent(async () => {
   observe.log("message", LogSeverity.INFO, "Diagnosis request accepted", attributes, { span });
   const metricAttributes = { "task.type": "diagnosis", "task.object": "router-17", "task.status": "completed" };
-  observe.metric("task.duration", 1250, metricAttributes, span);
+  // Duration metrics use seconds (YAML unit: s).
+  observe.metric("task.duration", 1.25, metricAttributes, span);
   observe.metric("task.count", 1, metricAttributes, span);
   span.ok();
 });

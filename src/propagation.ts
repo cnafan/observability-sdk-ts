@@ -17,23 +17,73 @@
  *    under the License.
  */
 
-import { context, type Context, type TextMapGetter, type TextMapSetter } from "@opentelemetry/api";
+import {
+  context,
+  ROOT_CONTEXT,
+  type Context,
+  type TextMapGetter,
+  type TextMapSetter,
+} from "@opentelemetry/api";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
 
 const PROPAGATOR = new W3CTraceContextPropagator();
 
+/** W3C Trace Context helpers for application transport carriers. */
 export class TraceContextPropagation {
-  static inject<Carrier>(carrier: Carrier, setter: TextMapSetter<Carrier> = objectSetter as TextMapSetter<Carrier>): Carrier {
-    if (carrier === undefined || carrier === null) throw new TypeError("carrier is required");
-    PROPAGATOR.inject(context.active(), carrier, setter);
-    return carrier;
+  /** Captures the active context for an asynchronous task. */
+  static capture(): Context {
+    return context.active();
   }
 
-  static extract<Carrier>(carrier: Carrier, getter: TextMapGetter<Carrier> = objectGetter as TextMapGetter<Carrier>): Context {
-    if (carrier === undefined || carrier === null) throw new TypeError("carrier is required");
-    return PROPAGATOR.extract(context.active(), carrier, getter);
+  /** Wraps a task so it runs with the supplied context and restores the previous context. */
+  static wrap<Args extends unknown[], Result>(
+    contextValue: Context,
+    task: (...args: Args) => Result,
+  ): (...args: Args) => Result {
+    if (!isContext(contextValue)) throw new TypeError("context is required");
+    if (typeof task !== "function") throw new TypeError("task is required");
+    return (...args: Args): Result => context.with(contextValue, () => task(...args));
   }
 
+  /** Injects the active context as W3C headers. */
+  static inject<Carrier>(carrier: Carrier, setter?: TextMapSetter<Carrier>): Carrier;
+  /** Injects a previously captured context as W3C headers. */
+  static inject<Carrier>(contextValue: Context, carrier: Carrier, setter?: TextMapSetter<Carrier>): Carrier;
+  static inject<Carrier>(
+    first: Carrier | Context,
+    second?: TextMapSetter<Carrier> | Carrier,
+    third?: TextMapSetter<Carrier>,
+  ): Carrier {
+    if (isContext(first)) {
+      if (second === undefined || second === null || typeof second !== "object") {
+        throw new TypeError("carrier is required");
+      }
+      const setter = (third ?? objectSetter) as TextMapSetter<Carrier>;
+      if (!isSetter(setter)) throw new TypeError("setter is required");
+      PROPAGATOR.inject(first, second as Carrier, setter);
+      return second as Carrier;
+    }
+    if (first === undefined || first === null) throw new TypeError("carrier is required");
+    const setter = (second !== undefined && second !== null ? second : objectSetter) as TextMapSetter<Carrier>;
+    if (!isSetter(setter)) throw new TypeError("setter is required");
+    PROPAGATOR.inject(context.active(), first as Carrier, setter);
+    return first as Carrier;
+  }
+
+  /**
+   * Extracts a remote context from a carrier without inheriting an unrelated
+   * worker context. Returns ROOT_CONTEXT when no valid W3C headers are present.
+   */
+  static extract<Carrier>(
+    carrier: Carrier,
+    getter: TextMapGetter<Carrier> = objectGetter as TextMapGetter<Carrier>,
+  ): Context {
+    if (carrier === undefined || carrier === null) throw new TypeError("carrier is required");
+    if (!isGetter(getter)) throw new TypeError("getter is required");
+    return PROPAGATOR.extract(ROOT_CONTEXT, carrier, getter);
+  }
+
+  /** Runs a synchronous or asynchronous callback with the extracted remote context. */
   static runWithExtracted<Carrier, Result>(
     carrier: Carrier,
     callback: () => Result,
@@ -43,13 +93,35 @@ export class TraceContextPropagation {
     return context.with(this.extract(carrier, getter), callback);
   }
 
-  /** Attaches extracted context until dispose() is called. Prefer runWithExtracted for async callbacks. */
+  /**
+   * Extracts W3C headers from the current active context and makes the result
+   * current until dispose() is called. Prefer runWithExtracted for async work.
+   */
   static extractToCurrent<Carrier>(
     carrier: Carrier,
     getter: TextMapGetter<Carrier> = objectGetter as TextMapGetter<Carrier>,
   ): { dispose(): void } {
-    return context.attach(this.extract(carrier, getter));
+    if (carrier === undefined || carrier === null) throw new TypeError("carrier is required");
+    if (!isGetter(getter)) throw new TypeError("getter is required");
+    return context.attach(PROPAGATOR.extract(context.active(), carrier, getter));
   }
+}
+
+function isSetter(value: unknown): value is TextMapSetter<unknown> {
+  return typeof value === "object" && value !== null && typeof (value as TextMapSetter<unknown>).set === "function";
+}
+
+function isGetter(value: unknown): value is TextMapGetter<unknown> {
+  return typeof value === "object" && value !== null &&
+    typeof (value as TextMapGetter<unknown>).get === "function" &&
+    typeof (value as TextMapGetter<unknown>).keys === "function";
+}
+
+function isContext(value: unknown): value is Context {
+  return typeof value === "object" && value !== null &&
+    typeof (value as Context).getValue === "function" &&
+    typeof (value as Context).setValue === "function" &&
+    typeof (value as Context).deleteValue === "function";
 }
 
 const objectSetter: TextMapSetter<Record<string, string>> = {

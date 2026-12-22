@@ -36,7 +36,7 @@ await workflowSpan.makeCurrent(async () => {
     "workflow.step.status": "completed",
     "workflow.step.owner_agent": "collector-agent",
   });
-  observe.metric("step.duration", 50, { "workflow.step.status": "success", "gen_ai.agent.name": "collector-agent" }, step);
+  observe.metric("step.duration", 0.05, { "workflow.step.status": "success", "gen_ai.agent.name": "collector-agent" }, step);
   observe.metric("step.count", 1, { "workflow.step.status": "success", "gen_ai.agent.name": "collector-agent" }, step);
   observe.log("step", LogSeverity.INFO, "Step completed", {
     "workflow.step.name": "collect",
