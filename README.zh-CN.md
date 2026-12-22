@@ -4,13 +4,26 @@
 
 OpenAN TypeScript 可观测性 SDK 用于记录 A2A/A2A-T、Workflow 和 Agent 的 Trace、Metric 与 Log。SDK 会校验信号名称和属性，将其映射为 OpenTelemetry 数据，并通过 OTLP 导出到 OpenTelemetry Collector。
 
+## 文档导航
+
+- [文档索引](doc/zh/README.md)
+- [开发指南](doc/zh/开发指南.md)
+- [配置指南](doc/zh/配置指南.md)
+- [信号目录](doc/zh/信号目录.md)
+- [API 参考](doc/zh/API参考.md)
+- [OpenTelemetry 映射说明](doc/zh/OTel映射说明.md)
+- [长周期任务与 Webhook](doc/zh/长周期任务与Webhook.md)
+- [运维排障](doc/zh/运维排障.md)
+
 ## 对齐范围与模块边界
 
 本包以 Java 核心 SDK v1.0.0（`observability-sdk-java/observability-sdk`，含随包发布的 `observability/zh/*.yaml` 信号定义）为行为基线：
 
 - [src/config](src/config) 下的三个 YAML 文件与 Java v1.0.0 中文资源逐字节一致（`a2at.yaml`、`agent.yaml`、`workflow.yaml`，版本 `1.0.0`）。
 - 属性校验与转换、脱敏、A2A 载荷策略、诊断 reason、Metric 维度、配置解析、实例标识、运行时生命周期、Histogram View 与 Exporter 替换均对齐 Java 核心行为。
+- SDK 创建的 Trace、Metric 与 Log 使用与 Java 一致的 `a2at.observability` Instrumentation Scope 名称。
 - **不移植** Java 专用适配模块（`observability-sdk-a2a-java` 和 `observability-sdk-log4j2`）。核心中面向外部 OpenTelemetry/A2A 实现的可移植能力通过 `enrichA2ASpan`、`borrowA2ASpan`、`A2AStreamCancellation` 与低层 Provider getter 提供。
+- 行为对齐不等于源码级复刻。TypeScript 使用 Promise 生命周期、普通配置对象与基于回调的上下文作用域；当前 OpenTelemetry JS Metrics SDK 不导出 exemplars。移植 Java 代码前，请先阅读 [Java 到 TypeScript 的 API 映射](doc/zh/API参考.md) 及其中列出的已知限制。
 
 ## 信号范围
 
@@ -20,7 +33,7 @@ OpenAN TypeScript 可观测性 SDK 用于记录 A2A/A2A-T、Workflow 和 Agent �
 | Workflow | Workflow 和 Step Span | Workflow 时长/计数与 Step 时长/计数 | Workflow 和 Step 事件 |
 | Agent | Agent Substep Span | Substep 时长/计数与 Token 用量计数 | `agent.lcm` 与 Substep 事件 |
 
-随包目录包含 65 个属性、17 个 Metric、5 个 Log 名称和 16 个 A2A Trace 名称。信号定义位于 [src/config](src/config)，三份配置版本均为 `1.0.0`。
+随包目录包含 65 个属性、17 个 Metric、5 个 Log 名称和 19 个 Trace 名称（16 个 A2A 协议名称加 `workflow`、`step.<name>`、`substep.<name>`）。信号定义位于 [src/config](src/config)，三份配置版本均为 `1.0.0`；覆盖范围、单位与扩展规则见 [信号目录](doc/zh/信号目录.md)。
 
 **所有时长 Metric 的单位均为秒**（YAML `unit: s`）：`gen_ai.client.operation.duration`、`gen_ai.agent.a2a.streaming.duration`、`task.duration`、`authorization.duration`、`workflow.duration`、`step.duration` 和 `substep.duration`。例如 42 秒的任务写入 `42`，而不是 `42000`。TypeScript 配置 API 中的时长（`metricIntervalMillis`、`exportTimeoutMillis`、批处理字段）仍使用毫秒。
 
@@ -124,7 +137,7 @@ await sdk.close();</code></pre>
 - `observe.enrichA2ASpan(span, name, attributes): boolean` 按与 Java 相同的 Span 规则校验属性并写入已有的 recording A2A Span；不创建也不结束 Span，不强制必填字段。SDK 被禁用、Span 非 recording、名称不是 A2A 名称或属性被拒绝时返回 `false`。
 - `observe.borrowA2ASpan(span, name, attributes): ObservationSpan | undefined` 为已有 recording A2A Span 返回句柄。关闭句柄永远不会结束底层 Span。其 `context` 包含被借用的 Span，`attributes()` 更新使用选定的属性定义。Span 生命周期由所有者控制；所有者结束后写入的属性无法导出。
 - `A2AStreamCancellation.makeCurrent(extension?)` 标记同步流取消作用域。作用域内启动的 `SERVER` 类型 `SendStreamingMessage-end` Span 会写入 `gen_ai.agent.a2a.operation.name=SendStreamingMessage`、`a2a.stream.cancelled=true`，已知扩展还会写入 `gen_ai.agent.a2at.extension.name`。`ObservabilitySdk` 会自动注册该处理器。
-- `sdk.getTracerProvider()`、`sdk.getMeterProvider()`、`sdk.getLoggerProvider()` 暴露 SDK 自有的 Provider 供第三方埋点使用。第三方埋点自行控制启停与生命周期。
+- `sdk.getTracerProvider()`、`sdk.getMeterProvider()`、`sdk.getLoggerProvider()` 暴露 SDK 自有的 Provider 供第三方埋点使用。`observe` 门面也提供同样的三个 getter，并返回相同的 Provider 实例；独立构造的 `new Observability(...)` 门面返回 `undefined`。SDK 创建的遥测使用 `a2at.observability` Scope；第三方埋点自行选择 Scope 名称并控制启停与生命周期。
 
 示例见 [examples/low_level_a2a.ts](examples/low_level_a2a.ts)。
 
@@ -137,6 +150,26 @@ await sdk.close();</code></pre>
 - `extractToCurrent(carrier, getter?)` 从当前 active context 提取，并 attach 到返回作用域释放为止。
 - `runWithExtracted(carrier, callback, getter?)` 在从 root 提取的上下文中执行回调。
 - `capture()` 返回 active context；`wrap(context, task)` 返回一个在指定上下文中执行任务并在结束后恢复原上下文的函数。
+- `wrapConsumer(context, callback)` 与 `wrapBiConsumer(context, callback)` 返回接收一个或两个参数的回调；回调在捕获的上下文中执行，结束后恢复原上下文，回调抛错时也会恢复。
+- `wrapExecutor(executor)` 返回一个执行器；其每次 `execute(task)` 调用都会在提交时捕获当前 active context，对应 Java `TraceContextPropagation.wrap(Executor)`。任务在该捕获上下文中执行，随后恢复工作线程上下文。
+
+<pre><code>const span = observe.trace("SendMessage", SignalKind.CLIENT, {
+  "extension.name": "task-t",
+  "task.type": "diagnosis",
+});
+const executor = TraceContextPropagation.wrapExecutor({
+  execute: (task) =&gt; setImmediate(task),
+});
+await span.makeCurrent(async () =&gt; {
+  executor.execute(() =&gt; {
+    // execute() 捕获的 Span 上下文在此处生效。
+    observe.log("message", LogSeverity.INFO, "worker ran", {
+      "extension.name": "task-t",
+      "task.type": "diagnosis",
+    });
+  });
+});
+span.end();</code></pre>
 
 `TaskTraceContext` 只为持久化任务保存 `traceparent` 与 `tracestate`：
 
@@ -153,7 +186,7 @@ if (saved) {
 
 ## OTLP 配置
 
-TypeScript 配置 API 中的时长单位为毫秒。显式 `SdkConfig` 选项优先于环境变量。
+TypeScript 配置 API 中的时长单位为毫秒。显式 `SdkConfig` 选项优先于非空环境变量值，环境变量值优先于默认值；每个配置项独立解析。显式 `headers` 会整体替换环境变量 Header 集合，而不是与其合并。
 
 | 字段 | 环境变量 | 默认值 |
 |---|---|---|
@@ -163,8 +196,8 @@ TypeScript 配置 API 中的时长单位为毫秒。显式 `SdkConfig` 选项优
 | `metricIntervalMillis` | `OTEL_METRIC_EXPORT_INTERVAL` | `60000` |
 | `exportTimeoutMillis` | `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000`；`0` 表示不设置 Exporter 截止时间 |
 | `headers` | `OTEL_EXPORTER_OTLP_HEADERS` | 无请求 Header |
-| `trustedCertificate` | `OTEL_EXPORTER_OTLP_CERTIFICATE` | 系统信任库 |
-| `clientCertificate` + `clientPrivateKey` | — | 无 |
+| `trustedCertificate` | `OTEL_EXPORTER_OTLP_CERTIFICATE` | 系统信任库；PEM Bundle 或 DER X.509 CA 文件路径；仅 HTTPS |
+| `clientCertificate` + `clientPrivateKey` | — | 无；PEM 证书与私钥文件路径；必须同时配置；仅 HTTPS |
 | `enabled` | — | `true` |
 | `histogramAggregation` | `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION` | `explicit_bucket_histogram`；也支持 `base2_exponential_bucket_histogram` |
 | `captureA2aPayloads` | — | `true` |
@@ -172,7 +205,7 @@ TypeScript 配置 API 中的时长单位为毫秒。显式 `SdkConfig` 选项优
 | `spanBatch` | — | 队列 2048、批次 512、延迟 5000 毫秒、导出超时 30000 毫秒 |
 | `logBatch` | — | 队列 2048、批次 512、延迟 1000 毫秒、导出超时 30000 毫秒 |
 
-`metricIntervalMillis` 必须是正的安全整数（`>= 1`）。`exportTimeoutMillis`、批处理 `scheduleDelayMillis` 和批处理 `exportTimeoutMillis` 允许为 `0`（非负）。HTTP/protobuf 请提供 Collector 基础 URL，SDK 会补上 `/v1/traces`、`/v1/metrics` 和 `/v1/logs`。双向 TLS 需要同时设置客户端证书和私钥。自定义信任证书或客户端证书要求使用 HTTPS。
+`metricIntervalMillis` 必须是正的安全整数（`>= 1`）。`exportTimeoutMillis` 必须是非负安全整数；`0` 表示不设置 Exporter 截止时间。`spanBatch` 与 `logBatch` 接受 `maxQueueSize`、`maxExportBatchSize`、`scheduleDelayMillis` 和 `exportTimeoutMillis`；队列与批次大小必须是正的安全整数，批次大小不得大于队列大小，延迟与超时必须是非负有限数值（允许 `0`）。HTTP/protobuf 请提供 Collector 基础 URL，SDK 会补上 `/v1/traces`、`/v1/metrics` 和 `/v1/logs`。双向 TLS 需要同时设置客户端证书和私钥。自定义信任证书或客户端证书要求使用 HTTPS。
 
 环境变量中的 Header 值按 Java `URLDecoder` 语义解码：`%XX` 解码，`+` 解码为空格。直接传给 `SdkConfig.headers` 的值保持原样。Header 名称归一化为小写；归一化后重名、非法名称与控制字符会以不含值的错误信息拒绝。
 
@@ -180,6 +213,8 @@ TypeScript 配置 API 中的时长单位为毫秒。显式 `SdkConfig` 选项优
 
 - `explicit_bucket_histogram`（默认）：为五个 A2A-T 时长指标（`task`、`authorization`、`workflow`、`step`、`substep`）配置固定的**秒**边界 `[0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600]`。
 - `base2_exponential_bucket_histogram`：所有 Histogram 指标使用指数直方图聚合。
+
+该配置大小写不敏感。TypeScript 既支持显式 `histogramAggregation` 选项，也支持 `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION` 环境变量；Java 仅通过环境变量提供。
 
 ### 实例标识
 
@@ -192,19 +227,21 @@ Trace、Metric、Log 三个 Provider 共用同一个 Resource。`service.instanc
 
 `service.name` 始终使用配置的 `serviceName`（显式选项或 `OTEL_SERVICE_NAME`，默认 `unknown_service`）。`OTEL_RESOURCE_ATTRIBUTES` 中的 `service.name` 不会覆盖它。
 
+解析后的实例标识在启动时固定，`updateExporters` 不会改变它。
+
 ### 运行时与诊断
 
 - `sdk.isEnabled()` 与 `sdk.runtimeStatus()` 只反映记录开关。`runtimeStatus()` 返回冻结的 `{ enabled, closed, reconfiguring }` 快照。`close()` 后仍可调用 `setEnabled()`，`close()` 不会强制把 `enabled` 设为 false。开关关闭时不创建新信号。
 - `sdk.signalDefinitionVersions()` 返回冻结的 `{ a2at: "1.0.0", agent: "1.0.0", workflow: "1.0.0" }`。
-- `sdk.diagnosticSummary()` 返回冻结的字符串 map，键与 Java `SdkConfig` 对应（`endpointOrigin` 仅保留 `scheme://authority`，以及 `protocol`、`serviceName`、`metricInterval`、`exportTimeout`、`histogramAggregation`、`*Source`、`captureA2aPayloads`、`redactSensitiveData`），并额外包含 `sdkVersion` 与 Provider 固定项的来源字段。`sdkVersion` 从 `package.json` 读取，不可用时为 `"unknown"`。不包含 Endpoint 路径、Header 或 TLS 材料。
+- `sdk.diagnosticSummary()` 返回冻结的字符串 map，包含 Java `SdkConfig` 键：`endpointOrigin`、`protocol`、`serviceName`、`metricInterval`、`exportTimeout`、`histogramAggregation`、`captureA2aPayloads`、`redactSensitiveData`、`endpointSource`、`protocolSource`、`serviceNameSource`、`metricIntervalSource`、`exportTimeoutSource`、`headersSource`、`histogramAggregationSource` 与 `sdkVersion`。`endpointOrigin` 保留配置的原始 authority（`scheme://authority`，保留主机大小写与显式默认端口），不是 URL 归一化后的 origin。`metricInterval` 与 `exportTimeout` 使用 Java `Duration.toString()` 风格，例如 `PT1M`、`PT1H`、`PT10S`、`PT1M30S`、`PT0S`。对于 Provider 固定项（`serviceName`、`metricInterval`、`histogramAggregation`），`updateExporters` 后报告的来源仍是启动时的来源；导出配置项的来源反映当前生效配置。`sdkVersion` 从 `package.json` 读取，不可用时为 `"unknown"`。不包含 Endpoint 路径、Header 或 TLS 材料。
 - `sdk.exportFailureCounts()` 返回冻结的累计失败导出批次数 `{ trace, metric, log }`，不会因 `flush()` 或 `updateExporters()` 清零。
 - `sdk.flush(timeoutMillis?)` / `sdk.forceFlush(timeoutMillis?)` 在 Provider `forceFlush` 失败或超时，或自上次 flush 以来有 Exporter 失败时返回 `false`。`sdk.close()` 幂等，并刷新、关闭 Provider。
 
-`SdkConfig.diagnosticSummary(environ?)` 返回同样的字符串键配置摘要，但不含 SDK 版本与 Provider 固定来源覆盖。时长值使用 `PT...S` 形式，例如 `PT60S`、`PT10S`。
+`SdkConfig.diagnosticSummary(environ?)` 返回同样的字符串键配置摘要，但不含 SDK 版本与 Provider 固定来源覆盖。时长值使用 Java `Duration.toString()` 风格：`60000` 毫秒为 `PT1M`，`3600000` 毫秒为 `PT1H`，`10000` 毫秒为 `PT10S`，`90000` 毫秒为 `PT1M30S`，`0` 毫秒为 `PT0S`。
 
 ### 替换 Exporter
 
-`sdk.updateExporters(config)` 会先构建替换 Exporter、刷新当前 Provider，再替换既有 Trace、Metric、Log 管线使用的 Exporter。SDK 已关闭、正在重新配置、配置无法解析、Exporter 构建失败或 Provider 固定项不同时返回 `false`。只允许修改 `endpoint`、`protocol`、`headers`、`exportTimeoutMillis` 与 TLS 凭据。Provider 固定项包括 `serviceName`、`metricIntervalMillis`、`histogramAggregation`、`captureA2aPayloads`、`redactSensitiveData`、`spanBatch` 和 `logBatch`。`enabled` 既不比较也不应用。
+`sdk.updateExporters(config)` 会先构建替换 Exporter、刷新当前 Provider，再替换既有 Trace、Metric、Log 管线使用的 Exporter。SDK 已关闭、正在重新配置、配置无法解析、Exporter 构建失败、Provider 固定项不同、切换前 Provider flush 失败或超时，或该 flush 期间 SDK 被关闭时，返回 `false`。只允许修改 `endpoint`、`protocol`、`headers`、`exportTimeoutMillis` 与 TLS 凭据。Provider 固定项包括 `serviceName`、`metricIntervalMillis`、`histogramAggregation`、`captureA2aPayloads`、`redactSensitiveData`、`spanBatch` 和 `logBatch`。`enabled` 既不比较也不应用。
 
 如果在切换前 flush 期间 SDK 被关闭，新 Exporter 会被关闭，更新失败且不会安装。安装完成后，旧 Exporter 关闭失败会让更新返回 `false`，但不会回滚替换；`diagnosticSummary()` 反映当前生效的配置。已退役 Exporter 会等待在途导出完成后再关闭。
 
@@ -238,7 +275,7 @@ npm run typecheck:examples
 npm test
 npm run test:identity</code></pre>
 
-`npm test` 会构建包并运行 `test/*.test.mjs` 下的 `node:test` 测试，不依赖外部 Collector。测试覆盖 YAML 一致性、信号校验、流式父子语义、扩展规则、载荷/脱敏行为、通用日志与异常、指标、配置/环境变量、运行时生命周期、Exporter 替换、实例标识、上下文传播、`TaskTraceContext` 与 `A2AStreamCancellation`。
+`npm test` 会构建包并运行 `test/*.test.mjs` 中的 71 个 `node:test` 用例，不依赖外部 Collector；HTTP/protobuf 测试会启动本地回环 HTTP 服务。`npm run test:identity` 是独立的实例标识冒烟脚本。测试覆盖 YAML 一致性、信号校验、流式父子语义、扩展规则、载荷/脱敏行为、通用日志与异常、指标、配置/环境变量（含 PEM/DER CA 与客户端 TLS 校验）、HTTP Exporter 路径与 Header、运行时生命周期与启停开关、Exporter 替换与失败路径、实例标识、Instrumentation Scope 与 Provider getter、Java 风格诊断、传播包装器、`TaskTraceContext` 与 `A2AStreamCancellation`。
 
 ## 许可证
 
