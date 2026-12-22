@@ -18,10 +18,21 @@
  */
 
 export { SdkConfig } from "./config.js";
-export type { BatchConfig, OtlpProtocol, ResolvedBatchConfig, ResolvedSdkConfig, SdkConfigOptions } from "./config.js";
+export type {
+  BatchConfig,
+  ConfigSource,
+  HistogramAggregation,
+  OtlpProtocol,
+  ResolvedBatchConfig,
+  ResolvedSdkConfig,
+  SdkConfigOptions,
+} from "./config.js";
 export { LogSeverity, SignalKind } from "./enums.js";
 export { Observability } from "./observability.js";
+export type { LogOptions, LogRecordOptions, MetricOptions, ObservabilityPolicy } from "./observability.js";
 export { ObservationSpan } from "./span.js";
 export { ObservabilitySdk } from "./sdk.js";
 export { TraceContextPropagation } from "./propagation.js";
 export { TaskTraceContext } from "./task-trace-context.js";
+export { A2AStreamCancellation } from "./a2a-stream-cancellation.js";
+export { SignalNames } from "./signal-names.js";
