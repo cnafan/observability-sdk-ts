@@ -47,6 +47,7 @@ function createFakeExporter(kind) {
     exported: [],
     pending: [],
     shutdownCalls: 0,
+    shutdownError: null,
     forceFlushCalls: 0,
   };
   const exporter = {
@@ -68,6 +69,7 @@ function createFakeExporter(kind) {
     },
     shutdown() {
       state.shutdownCalls += 1;
+      if (state.shutdownError) return Promise.reject(state.shutdownError);
       return Promise.resolve();
     },
   };
@@ -290,6 +292,99 @@ test("updateExporters installs new exporters, ignores enabled, and reports old s
   assert.equal(sdk.runtimeStatus().reconfiguring, false);
   await sdk.close();
   assert.equal(await sdk.updateExporters(resolved({ endpoint: "http://127.0.0.1:4418" })), false);
+});
+
+test("setEnabled gates observe signals end to end and runtimeStatus reflects the switch", async (t) => {
+  const { sdk, traces, metrics, logs } = createSdk();
+  t.after(() => sdk.close());
+  const observe = sdk.observe();
+  const task = { "extension.name": "task-t", "task.type": "diagnosis" };
+  const emit = () => {
+    const span = observe.trace("SendMessage", "CLIENT", { "operation.name": "SendMessage" });
+    observe.log("message", "INFO", "completed", task);
+    observe.metric("task.count", 1, { "task.type": "diagnosis" });
+    return span;
+  };
+
+  sdk.setEnabled(false);
+  assert.deepEqual(sdk.runtimeStatus(), { enabled: false, closed: false, reconfiguring: false });
+  const disabled = emit();
+  assert.equal(disabled.valid, false);
+  assert.equal(disabled.spanContextInfo, undefined);
+  disabled.end();
+  assert.equal(await sdk.flush(2000), true);
+  assert.equal(traces.state.exported.length, 0);
+  assert.equal(logs.state.exported.length, 0);
+  assert.equal(metrics.state.exported.length, 0);
+  assert.deepEqual(sdk.exportFailureCounts(), { trace: 0, metric: 0, log: 0 });
+
+  sdk.setEnabled(true);
+  assert.deepEqual(sdk.runtimeStatus(), { enabled: true, closed: false, reconfiguring: false });
+  const enabled = emit();
+  assert.equal(enabled.valid, true);
+  enabled.end();
+  assert.equal(await sdk.flush(2000), true);
+  assert.equal(traces.state.exported.flat().length, 1);
+  assert.equal(logs.state.exported.flat().length, 1);
+  assert.ok(metrics.state.exported.flatMap((resource) => resource.scopeMetrics).length > 0);
+
+  sdk.setEnabled(false);
+  const disabledAgain = emit();
+  assert.equal(disabledAgain.valid, false);
+  disabledAgain.end();
+  assert.equal(await sdk.flush(2000), true);
+  assert.equal(traces.state.exported.flat().length, 1);
+  assert.equal(logs.state.exported.flat().length, 1);
+  assert.equal(sdk.runtimeStatus().enabled, false);
+  assert.throws(() => sdk.setEnabled("true"), TypeError);
+});
+
+test("updateExporters keeps active exporters when replacement exporters cannot be built", async (t) => {
+  class UnbuildableExporterConfig extends SdkConfig {
+    resolve(environ = {}) {
+      return { ...super.resolve(environ), protocol: "http/protobuf", endpoint: "not a valid url" };
+    }
+  }
+  const { sdk, traces, metrics, logs } = createSdk();
+  t.after(() => sdk.close());
+  const before = sdk.diagnosticSummary();
+  const broken = new UnbuildableExporterConfig({
+    endpoint: "http://127.0.0.1:4317",
+    protocol: "grpc",
+    serviceName: "sdk-test",
+    metricIntervalMillis: 3_600_000,
+    exportTimeoutMillis: 2000,
+    spanBatch: { scheduleDelayMillis: 3_600_000, exportTimeoutMillis: 2000 },
+    logBatch: { scheduleDelayMillis: 3_600_000, exportTimeoutMillis: 2000 },
+  });
+
+  assert.equal(await sdk.updateExporters(broken), false);
+  assert.equal(sdk.runtimeStatus().reconfiguring, false);
+  assert.deepEqual(sdk.diagnosticSummary(), before);
+  assert.equal(sdk.spanExporter.holder.exporter, traces.exporter);
+  assert.equal(sdk.metricExporter.holder.exporter, metrics.exporter);
+  assert.equal(sdk.logExporter.holder.exporter, logs.exporter);
+  assert.equal(traces.state.shutdownCalls, 0);
+  assert.equal(metrics.state.shutdownCalls, 0);
+  assert.equal(logs.state.shutdownCalls, 0);
+  record(sdk);
+  assert.equal(await sdk.flush(2000), true);
+  assert.equal(traces.state.exported.flat().length, 1);
+});
+
+test("updateExporters installs replacements even when an old exporter fails to shut down", async (t) => {
+  const { sdk, traces, metrics, logs } = createSdk();
+  t.after(() => sdk.close());
+  traces.state.shutdownError = new Error("synthetic trace shutdown failure");
+  assert.equal(await sdk.updateExporters(resolved({ endpoint: "http://127.0.0.1:4417" })), false);
+  assert.equal(sdk.runtimeStatus().reconfiguring, false);
+  assert.equal(sdk.diagnosticSummary().endpointOrigin, "http://127.0.0.1:4417");
+  assert.equal(traces.state.shutdownCalls, 1);
+  assert.equal(metrics.state.shutdownCalls, 1);
+  assert.equal(logs.state.shutdownCalls, 1);
+  assert.notEqual(sdk.spanExporter.holder.exporter, traces.exporter);
+  assert.notEqual(sdk.metricExporter.holder.exporter, metrics.exporter);
+  assert.notEqual(sdk.logExporter.holder.exporter, logs.exporter);
 });
 
 test("a second updateExporters call fails while the first is reconfiguring", async (t) => {
