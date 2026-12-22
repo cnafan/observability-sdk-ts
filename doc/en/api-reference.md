@@ -157,7 +157,7 @@ executor.execute(() =&gt; {
 
 ## Validation, payloads, and diagnostics
 
-Structured signal rejection never throws to the caller. `console.warn` receives only `Observation <signal> rejected reason=<REASON>` (or the equivalent `A2A span ...` message), where the reason is one of `UNKNOWN_SIGNAL`, `INVALID_KIND`, `INVALID_ATTRIBUTE`, `INVALID_TYPE`, `INVALID_VALUE`, `MISSING_REQUIRED_ATTRIBUTE`, `INVALID_EXTENSION`, `INVALID_ARGUMENT`, or `INTERNAL_ERROR`. Caller-provided names and values are not included.
+Structured signal rejection never throws to the caller. `console.warn` receives only a fixed message: `Observation <signal> rejected reason=<REASON>` for `trace`, `metric`, `log`, or `general_log`; `Observation span attributes rejected reason=<REASON>` for `ObservationSpan.attributes`; and `A2A span attributes rejected reason=<REASON>` or `A2A span handle rejected reason=<REASON>` for enrichment or borrowing. The reason is one of `UNKNOWN_SIGNAL`, `INVALID_KIND`, `INVALID_ATTRIBUTE`, `INVALID_TYPE`, `INVALID_VALUE`, `MISSING_REQUIRED_ATTRIBUTE`, `INVALID_EXTENSION`, `INVALID_ARGUMENT`, or `INTERNAL_ERROR`. Caller-provided names and values are not included.
 
 `redactSensitiveData` is opt-in. Cleaning always truncates normal strings to 2048 characters and A2A payloads/message bodies to 16384 characters. With redaction enabled, quoted credential values are masked while preserving quotes in payloads; URL user info, query, and fragment are removed. `captureA2aPayloads=false` removes `gen_ai.agent.a2a.request` and `gen_ai.agent.a2a.response` after full validation and replaces `message` log bodies with `[REDACTED]`.
 

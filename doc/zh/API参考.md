@@ -157,7 +157,7 @@ executor.execute(() =&gt; {
 
 ## 校验、载荷与诊断
 
-结构化信号拒绝不会向调用方抛异常。`console.warn` 只输出 `Observation <signal> rejected reason=<REASON>`（或等价的 `A2A span ...` 消息），reason 为 `UNKNOWN_SIGNAL`、`INVALID_KIND`、`INVALID_ATTRIBUTE`、`INVALID_TYPE`、`INVALID_VALUE`、`MISSING_REQUIRED_ATTRIBUTE`、`INVALID_EXTENSION`、`INVALID_ARGUMENT` 或 `INTERNAL_ERROR` 之一，不包含调用方传入的名称或值。
+结构化信号拒绝不会向调用方抛异常。`console.warn` 只输出固定消息：`trace`、`metric`、`log`、`general_log` 使用 `Observation <signal> rejected reason=<REASON>`；`ObservationSpan.attributes` 使用 `Observation span attributes rejected reason=<REASON>`；enrich/borrow 使用 `A2A span attributes rejected reason=<REASON>` 或 `A2A span handle rejected reason=<REASON>`。reason 为 `UNKNOWN_SIGNAL`、`INVALID_KIND`、`INVALID_ATTRIBUTE`、`INVALID_TYPE`、`INVALID_VALUE`、`MISSING_REQUIRED_ATTRIBUTE`、`INVALID_EXTENSION`、`INVALID_ARGUMENT` 或 `INTERNAL_ERROR` 之一，不包含调用方传入的名称或值。
 
 `redactSensitiveData` 默认关闭。清理始终把普通字符串截断到 2048 字符、把 A2A 载荷/消息正文截断到 16384 字符。开启脱敏时，载荷中的带引号凭据值会被屏蔽并保留引号；URL 用户信息、查询参数与 fragment 会被移除。`captureA2aPayloads=false` 时，在完整校验后移除 `gen_ai.agent.a2a.request` 与 `gen_ai.agent.a2a.response`，并把 `message` 日志正文替换为 `[REDACTED]`。
 
