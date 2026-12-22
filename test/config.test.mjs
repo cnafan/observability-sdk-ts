@@ -18,6 +18,10 @@
  */
 
 import assert from "node:assert/strict";
+import { X509Certificate } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { SdkConfig } from "../dist/config.js";
 import { resolveServiceInstanceId } from "../dist/sdk.js";
@@ -162,9 +166,11 @@ test("zero timeouts are allowed while negative or invalid values are rejected", 
   assert.throws(() => new SdkConfig({}).resolve({ OTEL_METRIC_EXPORT_INTERVAL: "0" }), /Invalid OTEL_METRIC_EXPORT_INTERVAL/);
   assert.throws(() => new SdkConfig({}).resolve({ OTEL_METRIC_EXPORT_INTERVAL: "-100" }), /Invalid OTEL_METRIC_EXPORT_INTERVAL/);
   assert.throws(() => new SdkConfig({}).resolve({ OTEL_METRIC_EXPORT_INTERVAL: "not-a-number" }), /Invalid OTEL_METRIC_EXPORT_INTERVAL/);
+  assert.throws(() => new SdkConfig({}).resolve({ OTEL_METRIC_EXPORT_INTERVAL: " 1000 " }), /Invalid OTEL_METRIC_EXPORT_INTERVAL/);
   assert.throws(() => new SdkConfig({ exportTimeoutMillis: -1 }).resolve({}), /Invalid OTLP export timeout/);
   assert.throws(() => new SdkConfig({}).resolve({ OTEL_EXPORTER_OTLP_TIMEOUT: "-1" }), /Invalid OTLP export timeout/);
   assert.throws(() => new SdkConfig({}).resolve({ OTEL_EXPORTER_OTLP_TIMEOUT: "not-a-number" }), /Invalid OTLP export timeout/);
+  assert.throws(() => new SdkConfig({}).resolve({ OTEL_EXPORTER_OTLP_TIMEOUT: " 1000 " }), /Invalid OTLP export timeout/);
   assert.throws(() => new SdkConfig({ spanBatch: { scheduleDelayMillis: -1 } }).resolve({}), /non-negative/);
   assert.throws(() => new SdkConfig({ spanBatch: { exportTimeoutMillis: -1 } }).resolve({}), /non-negative/);
   assert.throws(() => new SdkConfig({ spanBatch: { maxQueueSize: 10, maxExportBatchSize: 11 } }).resolve({}), /maxExportBatchSize/);
@@ -269,4 +275,48 @@ test("service.instance.id resolution follows Java environment parsing", () => {
   assert.match(resolveServiceInstanceId("service.instance.id=" + "x".repeat(201)), UUID);
   assert.match(resolveServiceInstanceId(undefined, "   "), UUID);
   assert.equal(resolveServiceInstanceId("service.instance.id=" + "x".repeat(200)), "x".repeat(200));
+});
+
+test("trusted CA accepts PEM bundles and DER X.509 input and rejects invalid certificates", () => {
+  const directory = mkdtempSync(join(tmpdir(), "openan-ts-ca-"));
+  try {
+    const certificate = [
+      "-----BEGIN CERTIFICATE-----",
+      "MIIDCTCCAfGgAwIBAgIUePkBODa0S7EPMExOVwhMKhAsa6swDQYJKoZIhvcNAQEL",
+      "BQAwFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTIyMjAyMDgzOFoXDTM2MTIx",
+      "OTAyMDgzOFowFDESMBAGA1UEAwwJbG9jYWxob3N0MIIBIjANBgkqhkiG9w0BAQEF",
+      "AAOCAQ8AMIIBCgKCAQEAxogs1ndeQb/g1KZXcLEWtxh1l6i9gJp+Z359OsKRPpQj",
+      "EWyyVMqth0PzXXfcoBUrZYezCt/HObWqyeWxW8IpeVICW/EXVy97JlfFmazL0rWO",
+      "hZIBZT6wF4b/v1qLnaNTQlMcXm3jhRi+QlczMGiy9MOaUe67JXVSyQC+cRvHyaXC",
+      "BXDFRmq7OEkhvFOlmzoA2GyjWviPj7hVjGAb2GtDT2FlDShPYzJCsBNTMcf9ISLY",
+      "5g30rQy2w22EOSniiTb36RnhNtUIPP4c7tLu7APCo5EeIrkVMwIHOZPCPqai+F81",
+      "xB29YXn9jyAdINsbPRUR6m0S8BwaMaY7WB736EDZtwIDAQABo1MwUTAdBgNVHQ4E",
+      "FgQU2CpprUR/JFo0bfd6Wru9VRcLsVYwHwYDVR0jBBgwFoAU2CpprUR/JFo0bfd6",
+      "Wru9VRcLsVYwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAQEAAzcn",
+      "rdS3utnadTj6BzVBzVF/j6SDQkY9JGAhsLbJMWu5cYyI3Ou+zsq6bT7dttMjxkBy",
+      "+37/1DTeuYyzJ+1n2+m5ewMWOF5x3S76Bq8UF8BMjDfombmEAqaqZUhJ1weV+l0K",
+      "cWcjMhoK4oVDrgg+YL94AzFgfXsxp6g/aVZEkiv2GU2Cc6nHbISI6BYpRcYGiUu/",
+      "Bx7wX4JiTLKoo7cRjMEAoO4Tk3pRkzlIT01j72vgQOUR+0YnC/ZG7akBzePcNT9J",
+      "6jKeM7jGv3ghE7FopJRBBaHJq2QUWZUbd3YeaJvH5/t9w3W3OZ2W+O1K0TRUL1Oj",
+      "mhbgcTrlYiAlfkSjqQ==",
+      "-----END CERTIFICATE-----",
+      "",
+    ].join("\n");
+    const pemPath = join(directory, "ca.pem");
+    const derPath = join(directory, "ca.der");
+    const badPath = join(directory, "bad.pem");
+    writeFileSync(pemPath, certificate);
+    writeFileSync(derPath, new X509Certificate(certificate).raw);
+    writeFileSync(badPath, "-----BEGIN CERTIFICATE-----\nnot-a-certificate\n-----END CERTIFICATE-----\n");
+
+    const pem = new SdkConfig({ endpoint: "https://localhost:4318", trustedCertificate: pemPath }).resolve({});
+    assert.ok(pem.trustedCertificateData?.includes(Buffer.from("-----BEGIN CERTIFICATE-----")));
+    const der = new SdkConfig({ endpoint: "https://localhost:4318", trustedCertificate: derPath }).resolve({});
+    assert.ok(der.trustedCertificateData?.includes(Buffer.from("-----BEGIN CERTIFICATE-----")));
+    assert.throws(() => new SdkConfig({ endpoint: "https://localhost:4318", trustedCertificate: badPath }).resolve({}), {
+      message: "Invalid OTEL_EXPORTER_OTLP_CERTIFICATE",
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

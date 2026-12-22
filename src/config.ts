@@ -17,12 +17,14 @@
  *    under the License.
  */
 
+import { X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createSecureContext } from "node:tls";
 import { URL } from "node:url";
 
 const HEADER_NAME = /^[a-z0-9][a-z0-9_.-]*$/;
 const INTEGER_TEXT = /^[+-]?\d+$/;
+const PEM_CERTIFICATE = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
 
 export type OtlpProtocol = "grpc" | "http/protobuf";
 export type HistogramAggregation = "explicit_bucket_histogram" | "base2_exponential_bucket_histogram";
@@ -191,9 +193,9 @@ export class SdkConfig {
     let clientCertificateData: Buffer | undefined;
     let clientPrivateKeyData: Buffer | undefined;
     try {
-      if (caPath) trustedCertificateData = readCertificate(caPath, "Invalid OTEL_EXPORTER_OTLP_CERTIFICATE");
+      if (caPath) trustedCertificateData = readTrustedCertificate(caPath);
       if (clientCertificatePath && clientPrivateKeyPath) {
-        clientCertificateData = readCertificate(clientCertificatePath, "Invalid OTLP client certificate");
+        clientCertificateData = readClientCertificate(clientCertificatePath, "Invalid OTLP client certificate");
         clientPrivateKeyData = readPrivateKey(clientPrivateKeyPath);
         createSecureContext({
           ca: trustedCertificateData,
@@ -308,7 +310,7 @@ function sourceOf(explicit: boolean, environment: string | undefined): ConfigSou
 
 function parseEnvironmentMillis(value: string | undefined, fallback: number, message: string): number {
   if (value === undefined || value.trim() === "") return fallback;
-  const text = value.trim();
+  const text = value;
   if (!INTEGER_TEXT.test(text)) throw new TypeError(message);
   const result = Number(text);
   if (!Number.isSafeInteger(result)) throw new TypeError(message);
@@ -368,7 +370,34 @@ function normalizeHeaders(headers: Readonly<Record<string, string>> | null | und
   return Object.freeze(normalized);
 }
 
-function readCertificate(path: string, errorMessage: string): Buffer {
+function readTrustedCertificate(path: string): Buffer {
+  const errorMessage = "Invalid OTEL_EXPORTER_OTLP_CERTIFICATE";
+  let data: Buffer;
+  try {
+    data = readFileSync(path);
+  } catch {
+    throw new TypeError(errorMessage);
+  }
+  if (data.length === 0) {
+    throw new TypeError(errorMessage);
+  }
+  if (data.includes(Buffer.from("-----BEGIN CERTIFICATE-----"))) {
+    try {
+      validatePemCertificates(data.toString("ascii"));
+    } catch {
+      throw new TypeError(errorMessage);
+    }
+    return data;
+  }
+  try {
+    // Java accepts either PEM or DER X.509 CA input; Node's TLS options require PEM.
+    return Buffer.from(new X509Certificate(data).toString());
+  } catch {
+    throw new TypeError(errorMessage);
+  }
+}
+
+function readClientCertificate(path: string, errorMessage: string): Buffer {
   let data: Buffer;
   try {
     data = readFileSync(path);
@@ -378,7 +407,18 @@ function readCertificate(path: string, errorMessage: string): Buffer {
   if (data.length === 0 || !data.includes(Buffer.from("-----BEGIN CERTIFICATE-----"))) {
     throw new TypeError(errorMessage);
   }
+  try {
+    validatePemCertificates(data.toString("ascii"));
+  } catch {
+    throw new TypeError(errorMessage);
+  }
   return data;
+}
+
+function validatePemCertificates(pem: string): void {
+  const blocks = pem.match(PEM_CERTIFICATE);
+  if (!blocks || blocks.length === 0) throw new Error("No certificates found");
+  for (const block of blocks) new X509Certificate(block);
 }
 
 function readPrivateKey(path: string): Buffer {
