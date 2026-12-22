@@ -8,10 +8,12 @@ Install dependencies and build the ESM package:
 
 <pre><code>npm install
 npm run typecheck
-npm run typecheck:examples
 npm run build
+npm run typecheck:examples
 npm test
 npm run test:identity</code></pre>
+
+`npm run typecheck:examples` resolves `openan-observability-sdk` through the built `dist` declarations, so run `npm run build` first. `npm test` and `npm run test:identity` also build the package before running.
 
 The package uses strict TypeScript, NodeNext module resolution, and declaration output. The build copies the YAML signal catalog beside the compiled modules so installed packages can load it from `dist/config`.
 
