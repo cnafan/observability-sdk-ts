@@ -229,3 +229,153 @@ test("TaskTraceContext captures only W3C headers, validates, freezes, and restor
   assert.throws(() => TaskTraceContext.fromHeaders(null), TypeError);
   assert.equal(exporter.getFinishedSpans().length, 1);
 });
+
+test("wrapConsumer and wrapBiConsumer pass arguments, restore workers, and restore after errors", async (t) => {
+  ensureContextManager();
+  const { exporter, provider } = tracingProvider();
+  t.after(() => provider.shutdown());
+  const tracer = provider.getTracer("test");
+  const capturedSpan = tracer.startSpan("captured");
+  const workerSpan = tracer.startSpan("worker");
+  const captured = trace.setSpan(context.active(), capturedSpan);
+  const worker = trace.setSpan(context.active(), workerSpan);
+  const activeSpanId = () => trace.getSpan(context.active())?.spanContext().spanId;
+
+  const values = [];
+  const consumer = TraceContextPropagation.wrapConsumer(captured, (value) => {
+    values.push(value);
+    assert.equal(activeSpanId(), capturedSpan.spanContext().spanId);
+    const child = tracer.startSpan("consumer-child");
+    assert.equal(child.parentSpanContext.spanId, capturedSpan.spanContext().spanId);
+    child.end();
+  });
+  context.with(worker, () => {
+    consumer("first");
+    assert.equal(activeSpanId(), workerSpan.spanContext().spanId);
+    const failing = TraceContextPropagation.wrapConsumer(captured, () => {
+      assert.equal(activeSpanId(), capturedSpan.spanContext().spanId);
+      throw new Error("consumer failure");
+    });
+    assert.throws(() => failing("boom"), /consumer failure/);
+    assert.equal(activeSpanId(), workerSpan.spanContext().spanId);
+  });
+  assert.deepEqual(values, ["first"]);
+
+  const asyncConsumer = TraceContextPropagation.wrapConsumer(captured, async (value) => {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(value, "async");
+    assert.equal(activeSpanId(), capturedSpan.spanContext().spanId);
+    const child = tracer.startSpan("async-consumer-child");
+    assert.equal(child.parentSpanContext.spanId, capturedSpan.spanContext().spanId);
+    child.end();
+  });
+  await context.with(worker, async () => {
+    await asyncConsumer("async");
+    assert.equal(activeSpanId(), workerSpan.spanContext().spanId);
+  });
+
+  const pairs = [];
+  const biConsumer = TraceContextPropagation.wrapBiConsumer(captured, (first, second) => {
+    pairs.push([first, second]);
+    assert.equal(activeSpanId(), capturedSpan.spanContext().spanId);
+    const child = tracer.startSpan("biconsumer-child");
+    assert.equal(child.parentSpanContext.spanId, capturedSpan.spanContext().spanId);
+    child.end();
+  });
+  context.with(worker, () => {
+    biConsumer("a", 2);
+    assert.equal(activeSpanId(), workerSpan.spanContext().spanId);
+    const failing = TraceContextPropagation.wrapBiConsumer(captured, () => {
+      throw new Error("biconsumer failure");
+    });
+    assert.throws(() => failing("a", "b"), /biconsumer failure/);
+    assert.equal(activeSpanId(), workerSpan.spanContext().spanId);
+  });
+  assert.deepEqual(pairs, [["a", 2]]);
+  capturedSpan.end();
+  workerSpan.end();
+  assert.equal(exporter.getFinishedSpans().length, 5);
+});
+
+test("wrapExecutor captures the active context at each execute call and restores workers", async (t) => {
+  ensureContextManager();
+  const { exporter, provider } = tracingProvider();
+  t.after(() => provider.shutdown());
+  const tracer = provider.getTracer("test");
+  const firstSpan = tracer.startSpan("first");
+  const secondSpan = tracer.startSpan("second");
+  const workerSpan = tracer.startSpan("worker");
+  const first = trace.setSpan(context.active(), firstSpan);
+  const second = trace.setSpan(context.active(), secondSpan);
+  const worker = trace.setSpan(context.active(), workerSpan);
+  const activeSpanId = () => trace.getSpan(context.active())?.spanContext().spanId;
+  const queued = [];
+  const executor = TraceContextPropagation.wrapExecutor({
+    execute(task) {
+      queued.push(task);
+    },
+  });
+
+  context.with(first, () => {
+    executor.execute(() => {
+      assert.equal(activeSpanId(), firstSpan.spanContext().spanId);
+      const child = tracer.startSpan("first-child");
+      assert.equal(child.parentSpanContext.spanId, firstSpan.spanContext().spanId);
+      child.end();
+    });
+    executor.execute(() => {
+      assert.equal(activeSpanId(), firstSpan.spanContext().spanId);
+      throw new Error("executor task failure");
+    });
+  });
+  context.with(second, () => {
+    executor.execute(() => {
+      assert.equal(activeSpanId(), secondSpan.spanContext().spanId);
+      const child = tracer.startSpan("second-child");
+      assert.equal(child.parentSpanContext.spanId, secondSpan.spanContext().spanId);
+      child.end();
+    });
+  });
+  assert.equal(queued.length, 3);
+  context.with(worker, () => {
+    queued[0]();
+    assert.equal(activeSpanId(), workerSpan.spanContext().spanId);
+    assert.throws(() => queued[1](), /executor task failure/);
+    assert.equal(activeSpanId(), workerSpan.spanContext().spanId);
+    queued[2]();
+    assert.equal(activeSpanId(), workerSpan.spanContext().spanId);
+  });
+  assert.equal(activeSpanId(), undefined);
+  firstSpan.end();
+  secondSpan.end();
+  workerSpan.end();
+  assert.equal(exporter.getFinishedSpans().length, 5);
+});
+
+test("propagation callback and executor helpers reject invalid arguments", () => {
+  const captured = TraceContextPropagation.capture();
+  for (const invalid of [undefined, null, {}, "context"]) {
+    assert.throws(() => TraceContextPropagation.wrapConsumer(invalid, () => {}), {
+      message: "context is required",
+    });
+    assert.throws(() => TraceContextPropagation.wrapBiConsumer(invalid, () => {}), {
+      message: "context is required",
+    });
+  }
+  for (const invalid of [undefined, null, {}, "callback"]) {
+    assert.throws(() => TraceContextPropagation.wrapConsumer(captured, invalid), {
+      message: "callback is required",
+    });
+    assert.throws(() => TraceContextPropagation.wrapBiConsumer(captured, invalid), {
+      message: "callback is required",
+    });
+  }
+  for (const invalid of [undefined, null, {}, { execute: "not-a-function" }, "executor"]) {
+    assert.throws(() => TraceContextPropagation.wrapExecutor(invalid), {
+      message: "executor is required",
+    });
+  }
+  const wrapped = TraceContextPropagation.wrapExecutor({ execute(task) { task(); } });
+  assert.throws(() => wrapped.execute(null), { message: "task is required" });
+  assert.throws(() => wrapped.execute("task"), { message: "task is required" });
+});
