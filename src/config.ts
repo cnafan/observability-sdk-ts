@@ -211,7 +211,7 @@ export class SdkConfig {
     }
 
     const diagnostics: Readonly<Record<string, string>> = Object.freeze({
-      endpointOrigin: parsedEndpoint.origin,
+      endpointOrigin: rawEndpointOrigin(endpoint),
       protocol,
       serviceName,
       metricInterval: formatDuration(metricIntervalMillis),
@@ -438,9 +438,28 @@ function readPrivateKey(path: string): Buffer {
   return data;
 }
 
-/** Formats a millisecond duration as an ISO-8601-like PT...S string for diagnostics. */
+/**
+ * Returns scheme://authority exactly as configured. Unlike URL.origin this
+ * keeps host casing and explicit default ports, matching Java URI rawAuthority.
+ */
+function rawEndpointOrigin(endpoint: string): string {
+  const authorityStart = endpoint.indexOf("://") + 3;
+  const pathStart = endpoint.indexOf("/", authorityStart);
+  return endpoint.slice(0, pathStart === -1 ? endpoint.length : pathStart);
+}
+
+/** Formats a millisecond duration like Java Duration.toString() for diagnostics. */
 function formatDuration(millis: number): string {
   if (millis === 0) return "PT0S";
-  const seconds = millis / 1000;
-  return `PT${Number.isInteger(seconds) ? seconds : String(seconds)}S`;
+  const hours = Math.floor(millis / 3_600_000);
+  const minutes = Math.floor((millis % 3_600_000) / 60_000);
+  const seconds = Math.floor((millis % 60_000) / 1000);
+  const fraction = millis % 1000;
+  let formatted = "PT";
+  if (hours > 0) formatted += `${hours}H`;
+  if (minutes > 0) formatted += `${minutes}M`;
+  if (seconds === 0 && fraction === 0 && formatted.length > 2) return formatted;
+  formatted += String(seconds);
+  if (fraction > 0) formatted += `.${String(fraction).padStart(3, "0").replace(/0+$/, "")}`;
+  return `${formatted}S`;
 }

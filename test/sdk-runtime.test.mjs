@@ -118,7 +118,7 @@ test("runtime status, versions, diagnostics, and provider getters are immutable 
   assert.equal(summary.endpointOrigin, "http://127.0.0.1:4317");
   assert.equal(summary.protocol, "grpc");
   assert.equal(summary.serviceName, "sdk-test");
-  assert.equal(summary.metricInterval, "PT3600S");
+  assert.equal(summary.metricInterval, "PT1H");
   assert.equal(summary.exportTimeout, "PT2S");
   assert.equal(summary.histogramAggregation, "explicit_bucket_histogram");
   assert.equal(summary.histogramAggregationSource, "default");
