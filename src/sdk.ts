@@ -56,7 +56,7 @@ import {
 import { A2AStreamCancellation } from "./a2a-stream-cancellation.js";
 import { SdkConfig, type ResolvedSdkConfig, type SdkConfigOptions } from "./config.js";
 import { SIGNAL_CATALOG, type SignalCatalog } from "./definitions.js";
-import { Observability } from "./observability.js";
+import { Observability, type ObservabilityProviders } from "./observability.js";
 
 /**
  * The base facade predates the policy argument. Typing this constructor locally
@@ -71,13 +71,14 @@ interface PolicyAwareObservability {
     enabled: () => boolean,
     catalog?: SignalCatalog,
     policy?: { captureA2aPayloads?: boolean; redactSensitiveData?: boolean },
+    providers?: ObservabilityProviders,
   ): Observability;
 }
 
 const ObservabilityWithPolicy = Observability as unknown as PolicyAwareObservability;
 
 const A2AT_PREFIX = "gen_ai.agent.a2at.";
-const SDK_NAME = "openan-observability-sdk";
+const SDK_NAME = "a2at.observability";
 /** Node timers overflow above this value and fire almost immediately. */
 const MAX_TIMER_MILLIS = 2_147_483_647;
 /** Fixed explicit histogram boundaries in seconds. */
@@ -399,6 +400,11 @@ export class ObservabilitySdk {
       {
         captureA2aPayloads: config.captureA2aPayloads,
         redactSensitiveData: config.redactSensitiveData,
+      },
+      {
+        tracerProvider: this.traceProvider,
+        meterProvider: this.meterProvider,
+        loggerProvider: this.loggerProvider,
       },
     );
   }

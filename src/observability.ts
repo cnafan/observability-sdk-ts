@@ -29,6 +29,9 @@ import {
   type Span,
   type Tracer,
 } from "@opentelemetry/api";
+import type { LoggerProvider } from "@opentelemetry/sdk-logs";
+import type { MeterProvider } from "@opentelemetry/sdk-metrics";
+import type { TracerProvider } from "@opentelemetry/sdk-trace";
 import {
   clean,
   cleanPayload,
@@ -73,6 +76,13 @@ export interface LogOptions {
   context?: Context;
 }
 
+/** Low-level providers owned by an SDK that created this facade. */
+export interface ObservabilityProviders {
+  tracerProvider?: TracerProvider;
+  meterProvider?: MeterProvider;
+  loggerProvider?: LoggerProvider;
+}
+
 /** Optional fields for general OpenTelemetry log records. */
 export interface LogRecordOptions {
   eventName?: string;
@@ -86,6 +96,7 @@ export class Observability {
   private readonly counters = new Map<string, ReturnType<Meter["createCounter"]>>();
   private readonly captureA2aPayloads: boolean;
   private readonly redactSensitiveData: boolean;
+  private readonly providers: ObservabilityProviders;
 
   constructor(
     private readonly tracer: Tracer,
@@ -94,9 +105,11 @@ export class Observability {
     private readonly enabled: () => boolean,
     private readonly catalog: SignalCatalog = SIGNAL_CATALOG,
     policy: ObservabilityPolicy = {},
+    providers: ObservabilityProviders = {},
   ) {
     this.captureA2aPayloads = policy.captureA2aPayloads ?? true;
     this.redactSensitiveData = policy.redactSensitiveData ?? false;
+    this.providers = providers ?? {};
     for (const definition of catalog.metrics.values()) {
       if (definition.histogram) {
         this.histograms.set(definition.name, meter.createHistogram(definition.name, { unit: definition.unit }));
@@ -109,6 +122,21 @@ export class Observability {
   /** Returns whether the facade currently accepts new signals. */
   isEnabled(): boolean {
     return this.enabled();
+  }
+
+  /** Returns the owning trace provider, or undefined for a standalone facade. */
+  getTracerProvider(): TracerProvider | undefined {
+    return this.providers.tracerProvider;
+  }
+
+  /** Returns the owning meter provider, or undefined for a standalone facade. */
+  getMeterProvider(): MeterProvider | undefined {
+    return this.providers.meterProvider;
+  }
+
+  /** Returns the owning logger provider, or undefined for a standalone facade. */
+  getLoggerProvider(): LoggerProvider | undefined {
+    return this.providers.loggerProvider;
   }
 
   /**

@@ -19,10 +19,11 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { logs, metrics, trace } from "@opentelemetry/api";
 import { ExportResultCode } from "@opentelemetry/core";
 import { AggregationTemporality, DataPointType, InMemoryMetricExporter } from "@opentelemetry/sdk-metrics";
 import { SdkConfig } from "../dist/config.js";
-import { ObservabilitySdk } from "../dist/index.js";
+import { Observability, ObservabilitySdk } from "../dist/index.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -139,6 +140,9 @@ test("runtime status, versions, diagnostics, and provider getters are immutable 
   assert.equal(sdk.getTracerProvider(), sdk.traceProvider);
   assert.equal(sdk.getMeterProvider(), sdk.meterProvider);
   assert.equal(sdk.getLoggerProvider(), sdk.loggerProvider);
+  assert.equal(sdk.observe().getTracerProvider(), sdk.getTracerProvider());
+  assert.equal(sdk.observe().getMeterProvider(), sdk.getMeterProvider());
+  assert.equal(sdk.observe().getLoggerProvider(), sdk.getLoggerProvider());
 
   sdk.setEnabled(false);
   assert.equal(sdk.isEnabled(), false);
@@ -163,6 +167,48 @@ test("runtime status, versions, diagnostics, and provider getters are immutable 
   assert.equal(logs.state.shutdownCalls, 1);
   await sdk.close();
   assert.equal(traces.state.shutdownCalls, 1);
+});
+
+test("standalone Observability keeps optional provider getters undefined", () => {
+  const facade = new Observability(
+    trace.getTracer("test"),
+    metrics.getMeter("test"),
+    logs.getLogger("test"),
+    () => true,
+  );
+  assert.equal(facade.getTracerProvider(), undefined);
+  assert.equal(facade.getMeterProvider(), undefined);
+  assert.equal(facade.getLoggerProvider(), undefined);
+});
+
+test("SDK instrumentation scope name matches Java across traces, metrics, and logs", async (t) => {
+  const { sdk, traces, metrics: metricExports, logs: logExports } = createSdk();
+  t.after(() => sdk.close());
+  const observe = sdk.observe();
+  const task = { "extension.name": "task-t", "task.type": "diagnosis" };
+  observe.trace("SendMessage", "CLIENT", { "operation.name": "SendMessage" }).end();
+  observe.log("message", "INFO", "completed", task);
+  observe.metric("task.count", 1, { "task.type": "diagnosis" });
+  assert.equal(await sdk.flush(2000), true);
+
+  const exportedSpans = traces.state.exported.flat();
+  const exportedLogs = logExports.state.exported.flat();
+  const scopeMetrics = metricExports.state.exported.flatMap((resource) => resource.scopeMetrics);
+  assert.ok(exportedSpans.length > 0);
+  assert.ok(exportedLogs.length > 0);
+  assert.ok(scopeMetrics.length > 0);
+  assert.deepEqual(
+    [...new Set(exportedSpans.map((span) => span.instrumentationScope.name))],
+    ["a2at.observability"],
+  );
+  assert.deepEqual(
+    [...new Set(exportedLogs.map((record) => record.instrumentationScope.name))],
+    ["a2at.observability"],
+  );
+  assert.deepEqual(
+    [...new Set(scopeMetrics.map((scope) => scope.scope.name))],
+    ["a2at.observability"],
+  );
 });
 
 test("flush reports exporter failures per signal and counts are never reset", async (t) => {

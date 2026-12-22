@@ -29,7 +29,13 @@ export type {
 } from "./config.js";
 export { LogSeverity, SignalKind } from "./enums.js";
 export { Observability } from "./observability.js";
-export type { LogOptions, LogRecordOptions, MetricOptions, ObservabilityPolicy } from "./observability.js";
+export type {
+  LogOptions,
+  LogRecordOptions,
+  MetricOptions,
+  ObservabilityPolicy,
+  ObservabilityProviders,
+} from "./observability.js";
 export { ObservationSpan } from "./span.js";
 export { ObservabilitySdk } from "./sdk.js";
 export { TraceContextPropagation } from "./propagation.js";
