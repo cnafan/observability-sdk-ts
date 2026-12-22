@@ -1,42 +1,144 @@
 # API reference
 
+## Compatibility
+
+The TypeScript SDK targets behavioral parity with the Java core SDK v1.0.0. Signal definitions are the byte-identical Java `observability/zh/*.yaml` files (`a2at`, `agent`, `workflow`, version `1.0.0`). Java-specific adapter modules (`observability-sdk-a2a-java`, `observability-sdk-log4j2`) are not part of this package. The exported API below keeps the existing TypeScript names while adding Java-equivalent capabilities.
+
 ## Start and manage the SDK
 
-`ObservabilitySdk.start(config?)` resolves explicit options and the supported OpenTelemetry environment variables, creates trace, metric, and log providers, and returns an SDK instance. Node.js 22.15 or later is required by the OpenTelemetry packages used by this release.
+`ObservabilitySdk.start(config?)` resolves explicit options and the supported OpenTelemetry environment variables, creates trace, metric, and log providers, and returns an SDK instance. Node.js 22.15 or later is required by the OpenTelemetry packages used by this release. `start(null)` throws a `TypeError`.
 
-`sdk.observe()` returns the `Observability` facade. `sdk.setEnabled(false)` stops new SDK records while leaving providers available for flushing. `sdk.flush(timeoutMillis?)` and `sdk.forceFlush(timeoutMillis?)` flush all providers and return `true` when the flush completed without a new exporter failure. `sdk.close()` asynchronously flushes and shuts down providers; repeated calls return the same shutdown operation.
-
-`sdk.updateExporters(config)` changes OTLP endpoints, protocol, headers, timeout, and TLS credentials at runtime. The service name, metric export interval, and trace/log batch settings must match the active providers. The replacement exporter set is prepared before switching, and in-flight exports finish before old exporters are shut down.
+- `sdk.observe()` returns the `Observability` facade.
+- `sdk.setEnabled(value)` changes the recording switch. It is allowed after `close()`.
+- `sdk.isEnabled()` reflects only the recording switch, including after `close()`. It is not a delivery-health indicator.
+- `sdk.runtimeStatus()` returns a frozen `{ enabled, closed, reconfiguring }` snapshot.
+- `sdk.signalDefinitionVersions()` returns a frozen `{ a2at: "1.0.0", agent: "1.0.0", workflow: "1.0.0" }`.
+- `sdk.diagnosticSummary()` returns a frozen string map: `endpointOrigin` (`scheme://authority` only), `protocol`, `serviceName`, `metricInterval`, `exportTimeout`, `histogramAggregation`, `histogramAggregationSource`, `captureA2aPayloads`, `redactSensitiveData`, `endpointSource`, `protocolSource`, `serviceNameSource`, `metricIntervalSource`, `exportTimeoutSource`, `headersSource`, `sdkVersion`, and the provider-fixed `serviceNameSource`, `metricIntervalSource`, `histogramAggregationSource`. `sdkVersion` is read from `package.json` and is `"unknown"` when unavailable. Endpoint paths, header values, and TLS material are never included.
+- `sdk.exportFailureCounts()` returns a frozen `{ trace, metric, log }` of cumulative failed export batches. The counts are never reset by flush or exporter updates. Queue drops, rejected inputs, and failures that never reach an exporter are not counted.
+- `sdk.flush(timeoutMillis?)` and `sdk.forceFlush(timeoutMillis?)` flush all providers and return `false` when a provider flush fails or exceeds the timeout, or when an exporter failed since the previous flush. They update the reported failure count. Default timeout is 30000 ms.
+- `sdk.close()` flushes and shuts down providers. It is idempotent, returns the same promise on repeated calls, and does not change the configured `enabled` switch.
+- `sdk.updateExporters(config)` replaces the exporters used by existing pipelines; see below.
+- `sdk.getTracerProvider()`, `sdk.getMeterProvider()`, and `sdk.getLoggerProvider()` return the SDK-owned OpenTelemetry providers for third-party instrumentation.
 
 ## Configuration
 
-Pass `SdkConfigOptions` to `ObservabilitySdk.start` or construct `new SdkConfig(options)`. Durations are milliseconds.
+Pass `SdkConfigOptions` to `ObservabilitySdk.start` or construct `new SdkConfig(options)`. `config.resolve(environ?)` returns the resolved configuration; `config.diagnosticSummary(environ?)` returns the string-keyed diagnostic summary. Configuration durations are milliseconds; metric instruments use the YAML units (all duration metrics use seconds).
 
-| Option | Default | Notes |
-|---|---|---|
-| `endpoint` | protocol-dependent | Collector base URL. HTTP/protobuf adds `/v1/traces`, `/v1/metrics`, and `/v1/logs`. |
-| `protocol` | `grpc` | Supports `grpc` and `http/protobuf`. |
-| `serviceName` | `unknown_service` | Sets resource attribute `service.name`. |
-| `metricIntervalMillis` | `60000` | Periodic metric export interval. |
-| `exportTimeoutMillis` | `10000` | OTLP request timeout; `0` disables the deadline. |
-| `headers` | environment headers or empty | Header values are raw strings. Names are normalized to lowercase. |
-| `trustedCertificate` | system trust store | PEM CA file for HTTPS Collector TLS. |
-| `clientCertificate`, `clientPrivateKey` | unset | PEM pair for mutual TLS. |
-| `enabled` | `true` | Initial recording state. |
-| `spanBatch`, `logBatch` | queue `2048`, batch `512` | Each accepts `maxQueueSize`, `maxExportBatchSize`, `scheduleDelayMillis`, `exportTimeoutMillis`. |
+| Option | Environment variable | Default | Notes |
+|---|---|---|---|
+| `endpoint` | `OTEL_EXPORTER_OTLP_ENDPOINT` | protocol-dependent | Collector base URL. HTTP/protobuf adds `/v1/traces`, `/v1/metrics`, and `/v1/logs`. |
+| `protocol` | `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | Supports `grpc` and `http/protobuf`. |
+| `serviceName` | `OTEL_SERVICE_NAME` | `unknown_service` | Sets resource attribute `service.name`. Always overrides `OTEL_RESOURCE_ATTRIBUTES` `service.name`. |
+| `metricIntervalMillis` | `OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Positive safe integer (`>= 1`). |
+| `exportTimeoutMillis` | `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Non-negative safe integer; `0` means no exporter deadline. |
+| `headers` | `OTEL_EXPORTER_OTLP_HEADERS` | environment headers or empty | Explicit values are raw. Names are normalized to lowercase; duplicates and invalid characters are rejected. |
+| `trustedCertificate` | `OTEL_EXPORTER_OTLP_CERTIFICATE` | system trust store | PEM CA file for HTTPS Collector TLS. |
+| `clientCertificate`, `clientPrivateKey` | — | unset | PEM pair for mutual TLS; both are required together. |
+| `enabled` | — | `true` | Initial recording state. |
+| `histogramAggregation` | `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION` | `explicit_bucket_histogram` | Also supports `base2_exponential_bucket_histogram`; case-insensitive. |
+| `captureA2aPayloads` | — | `true` | When false, omits A2A request/response attributes and replaces message log bodies with `[REDACTED]`. |
+| `redactSensitiveData` | — | `false` | When true, masks credentials and URL user/query details. |
+| `spanBatch`, `logBatch` | — | queue `2048`, batch `512` | Each accepts `maxQueueSize`, `maxExportBatchSize`, `scheduleDelayMillis` (defaults 5000 / 1000), and `exportTimeoutMillis` (default 30000). Zero delays/timeouts are allowed. |
 
-Supported environment variables are `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_EXPORTER_OTLP_CERTIFICATE`, `OTEL_METRIC_EXPORT_INTERVAL`, and `OTEL_SERVICE_NAME`. Explicit values take precedence. Header values in `OTEL_EXPORTER_OTLP_HEADERS` use percent encoding.
+Environment header values use `%XX` decoding and `+` as space (Java `URLDecoder` semantics). Explicit header values are not decoded. Configuration errors name the setting without echoing caller values.
 
-## Record signals
+`histogramAggregation=explicit_bucket_histogram` installs fixed explicit boundaries in seconds `[0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600]` for `gen_ai.agent.a2at.{task,authorization,workflow,step,substep}.duration`. `base2_exponential_bucket_histogram` applies exponential histogram aggregation to every histogram instrument.
 
-`observe.trace(name, kind, attributes?, parent?)` starts a configured span and returns an `ObservationSpan`. Invalid or unsupported spans produce an invalid no-op handle and a value-free warning. `ObservationSpan` provides `attributes`, `ok`, `error(error?)`, `makeCurrent(callback)`, `close`, and `end`.
+Sources are reported as `builder` (explicit option), `environment`, or `default`.
 
-`observe.metric(metricId, value, attributes?)` records a configured counter or histogram sample. Values must be finite and non-negative. Integer attributes and counters must be safe JavaScript integers.
+### Instance identity
 
-`observe.log(name, severity, body, attributes?, { span?, context? }?)` emits a structured log. The severity can be one of `LogSeverity.TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`, or `FATAL`. Pass at most one span or explicit OpenTelemetry context.
+All three providers share one resource. `service.instance.id` starts from the default resource value when present, then scans `OTEL_RESOURCE_ATTRIBUTES` left to right. The last `service.instance.id` entry wins; its value is trimmed, `+` is preserved, and `%XX` is decoded. Blank, undecodable, or over-200-character values fall back to a random UUID. `service.name` is always the configured `serviceName`.
 
-Signal names, attribute types, requirements, and metric dimensions come from the bundled YAML files in `src/config`. String values are redacted for common credentials and URL query/user information before export.
+### Replacing exporters
+
+`sdk.updateExporters(config)` returns `Promise<boolean>`. It fails when the SDK is closed or already reconfiguring, when configuration resolution or exporter construction fails, or when provider-fixed settings differ. Only `endpoint`, `protocol`, `headers`, `exportTimeoutMillis`, and TLS credentials may change. Provider-fixed settings are `serviceName`, `metricIntervalMillis`, `histogramAggregation`, `captureA2aPayloads`, `redactSensitiveData`, `spanBatch`, and `logBatch`. `enabled` is not compared and not applied.
+
+The method builds replacement exporters, flushes the current providers, then swaps all three exporters. If the SDK closes during the flush, the replacement exporters are shut down and the update fails without installing them. After installation, a failure to shut down an old exporter makes the update return `false` but does not roll back the replacement; `diagnosticSummary()` reports the active configuration. In-flight exports finish before a retired exporter is shut down.
+
+## Observability
+
+`observe.isEnabled()` returns the current recording switch.
+
+### trace
+
+`observe.trace(name, kind, attributes?, parent?)` starts a configured span and returns an `ObservationSpan`. Invalid or unsupported spans produce an invalid no-op handle and a value-free warning. `kind` is a `SignalKind` (`INTERNAL`, `CLIENT`, `SERVER`, `PRODUCER`, `CONSUMER`) or the matching OpenTelemetry `SpanKind` value.
+
+- A2A trace names use JSON-RPC method names. `GetExtendedAgentCard` and `SendPushNotification` are client-only. Other listed operations accept CLIENT or SERVER.
+- `SendMessage` and `SendStreamingMessage` merge the selected extension's attributes into the A2A span set. `SendStreamingMessage-event`, `SendStreamingMessage-end`, and `SendPushNotification` accept only `extension.name` from the selected extension. `SubscribeToTask`, `SubscribeToTask-event`, `SubscribeToTask-end`, and other A2A names reject extensions.
+- `SendStreamingMessage-event` and `SubscribeToTask-event` use the `stream_event_attributes` set (including `streaming-event`, task status, and artifact fields). Other A2A spans use `span_attributes` unless selected as the restricted extension case above.
+- `SendStreamingMessage-event`, `SendStreamingMessage-end`, `SubscribeToTask-event`, and `SubscribeToTask-end` are ordinary spans. They use the explicit `parent` or the current active context as parent and naturally become root spans when no valid context exists. They never force a root context or add a Span Link.
+- Workflow, step, and substep spans require `INTERNAL` kind. Named traces are `workflow`, `step.<name>`, and `substep.<name>`.
+
+Attributes are validated atomically before the span starts. `gen_ai.system` is only valid on metrics and only as lowercase `a2a`.
+
+### metric
+
+`observe.metric(metricId, value, attributes?, spanOrOptions?)` records a configured counter or histogram sample. `metricId` is the YAML metric key (for example `task.duration`), the full A2A-T name (`gen_ai.agent.a2at.task.duration`), or the full A2A protocol metric name. A2A protocol metrics (`gen_ai.client.operation.duration`, `gen_ai.agent.a2a.streaming.duration`) reject the `gen_ai.agent.a2at.` prefix.
+
+Values must be finite and non-negative. Integer metrics require safe JavaScript integers. A2A metrics require `operation.name` and always write `gen_ai.system=a2a`. Non-A2A required dimensions must be present and non-blank strings. The fourth argument accepts an `ObservationSpan` (PR4 form) or `{ span?, context? }`; the context is passed to the Metrics API for exemplar sampling.
+
+### log
+
+`observe.log(name, severity, body, attributes?, { span?, context? }?)` emits a structured log. `severity` is one of `LogSeverity.TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`, or `FATAL` (case-insensitive). Pass at most one of `span` or `context`. The `message` log name requires `extension.name` and selects the extension's log attribute set; named logs are `agent.lcm`, `step`, `substep`, and `workflow`. Message bodies are cleaned as payloads (limit 16384, or literal `[REDACTED]` when payload capture is off). Other structured log bodies use the 2048-character clean limit.
+
+### logRecord
+
+`observe.logRecord(severity, body, attributes?, { eventName?, timestamp?, exception?, context? }?)` emits a general OpenTelemetry log without a configured signal schema. `timestamp` is a JavaScript `Date`; `exception` is an `Error`. Attributes may contain strings, booleans, safe integers, finite numbers, and string arrays; empty/blank keys, null/undefined values, non-finite numbers, unsafe integers, and unsupported types reject the whole record. With redaction enabled, keys matching the Java `SENSITIVE_KEY` pattern are replaced as a whole with `[REDACTED]`.
+
+Exceptions contribute only `exception.type` and cleaned `exception.message`; stack traces are never exported. A non-blank `eventName` is cleaned and set on the record. The body uses the 2048-character clean limit.
+
+### enrichA2ASpan and borrowA2ASpan
+
+`observe.enrichA2ASpan(span, name, attributes): boolean` writes configured A2A/A2A-T attributes to an existing recording span using the same span/extension rules as `trace`. It does not create or end the span, does not enforce required fields, and returns `false` for a disabled SDK, a non-recording span, a non-A2A name, or rejected attributes. A2A request/response attributes are removed when payload capture is disabled.
+
+`observe.borrowA2ASpan(span, name, attributes): ObservationSpan | undefined` returns a handle for an existing recording A2A span. The handle is valid, its `context` contains the borrowed span, and it is not owned: `close()`/`end()` never ends the underlying span. The owner controls the lifetime; attributes written after the owner ends the span cannot be exported. `undefined` is returned when the SDK is disabled, the span is not recording, the name is not A2A, or the extension is rejected.
+
+## ObservationSpan
+
+`ObservationSpan` exposes `context`, `valid`, `spanContextInfo`, `attributes(attributes)`, `ok()`, `error(error?)`, `makeCurrent(callback)`, `close()`, and `end()`.
+
+- `context` is the stored context containing the span. For no-op handles it dynamically follows the active context.
+- `attributes()` validates and applies attributes atomically. Invalid input is rejected with a fixed-reason warning and never throws.
+- `error()` marks the span failed with no exception event. `error(error)` also adds an event named `exception` containing only `exception.type` and the cleaned `exception.message`; it does not call `recordException` and does not include a stack trace. Passing a non-`Error` value (including `null`) throws a `TypeError`.
+- `makeCurrent(callback)` runs a synchronous or asynchronous callback with the span active.
+- `close()`/`end()` end an owned span once. A borrowed handle never ends its underlying span.
 
 ## Trace context propagation
 
-`TraceContextPropagation.inject(carrier, setter?)` writes W3C `traceparent` and `tracestate` fields using the active context. `extract(carrier, getter?)` returns an extracted OpenTelemetry context. Use `runWithExtracted(carrier, callback, getter?)` to execute synchronous or asynchronous work in that context. `extractToCurrent(carrier, getter?)` is also available and returns a disposable scope; prefer the callback helper for async work.
+`TraceContextPropagation` provides W3C Trace Context helpers:
+
+- `inject(carrier, setter?)` injects the active context; `inject(context, carrier, setter?)` injects a captured context. Both return the carrier.
+- `extract(carrier, getter?)` extracts from `ROOT_CONTEXT` and returns `ROOT_CONTEXT` when no valid headers are present.
+- `extractToCurrent(carrier, getter?)` extracts from the current active context and attaches the result, returning `{ dispose() }`.
+- `runWithExtracted(carrier, callback, getter?)` executes a synchronous or asynchronous callback in the root-extracted context.
+- `capture()` returns the active `Context`.
+- `wrap(context, task)` returns a function that runs `task` with the supplied context and restores the previous context afterwards.
+
+`TaskTraceContext` stores only `traceparent` and `tracestate` for durable tasks:
+
+- `TaskTraceContext.capture(context = context.active())` returns a `TaskTraceContext` or `undefined` when the context has no valid span.
+- `TaskTraceContext.fromHeaders(headers)` validates stored headers, ignores all other fields, and returns `undefined` when no valid span context exists.
+- `taskTraceContext.headers` is a frozen map containing only W3C trace headers.
+- `taskTraceContext.restore()` returns a remote context extracted from `ROOT_CONTEXT`, independent of the current worker context.
+
+## A2AStreamCancellation
+
+`A2AStreamCancellation` is a `SpanProcessor` registered automatically by `ObservabilitySdk`. `A2AStreamCancellation.makeCurrent(extension?)` returns a disposable scope (`{ dispose() }`) that marks a synchronous stream cancellation. A `SERVER` span named `SendStreamingMessage-end` started inside that scope receives `gen_ai.agent.a2a.operation.name=SendStreamingMessage` and `a2a.stream.cancelled=true`; if `extension` is a known extension name, `gen_ai.agent.a2at.extension.name` is written in lowercase. The processor can also be installed manually on a `TracerProvider`.
+
+## SignalNames
+
+`SignalNames` is a frozen namespace object with `Trace`, `Metric`, `Log`, and `Attribute` frozen groups. The constants match Java `SignalNames`: 19 trace constants (16 A2A names plus `step.`, `substep.`, and `workflow`), 17 metrics, 5 logs, and 65 attributes.
+
+## Validation, payloads, and diagnostics
+
+Structured signal rejection never throws to the caller. `console.warn` receives only `Observation <signal> rejected reason=<REASON>` (or the equivalent `A2A span ...` message), where the reason is one of `UNKNOWN_SIGNAL`, `INVALID_KIND`, `INVALID_ATTRIBUTE`, `INVALID_TYPE`, `INVALID_VALUE`, `MISSING_REQUIRED_ATTRIBUTE`, `INVALID_EXTENSION`, `INVALID_ARGUMENT`, or `INTERNAL_ERROR`. Caller-provided names and values are not included.
+
+`redactSensitiveData` is opt-in. Cleaning always truncates normal strings to 2048 characters and A2A payloads/message bodies to 16384 characters. With redaction enabled, quoted credential values are masked while preserving quotes in payloads; URL user info, query, and fragment are removed. `captureA2aPayloads=false` removes `gen_ai.agent.a2a.request` and `gen_ai.agent.a2a.response` after full validation and replaces `message` log bodies with `[REDACTED]`.
+
+## Known limitations
+
+- The current OpenTelemetry JS Metrics SDK accepts a context on metric recording but does not export exemplars. The Java SDK can export exemplars.
+- Java-only adapter modules are not ported; use the low-level A2A APIs and provider getters with external implementations.
+- The SDK does not replace the application's global tracer, meter, or logger providers. It installs the OpenTelemetry asynchronous context manager only when none is already registered.
+- Very large timer values are clamped to the Node.js timer range for batch processors and the periodic metric reader.
