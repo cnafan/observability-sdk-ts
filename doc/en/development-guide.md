@@ -1,5 +1,7 @@
 # Development guide
 
+[简体中文](../zh/开发指南.md) · [Configuration guide](configuration.md) · [Signal catalog](signal-catalog.md) · [API reference](api-reference.md) · [Operations](operations.md)
+
 ## Build and test
 
 Install dependencies and build the ESM package:
@@ -13,11 +15,13 @@ npm run test:identity</code></pre>
 
 The package uses strict TypeScript, NodeNext module resolution, and declaration output. The build copies the YAML signal catalog beside the compiled modules so installed packages can load it from `dist/config`.
 
-`npm test` builds the package and runs the Node built-in test runner (`node:test`) over `test/*.test.mjs`. Tests use in-memory OpenTelemetry exporters/readers and do not require an external Collector. They cover YAML parity, definitions, validation, streaming parent/child semantics, extension rules, payload/redaction behavior, general logs, metrics, config/environment handling, runtime lifecycle, exporter replacement, instance identity, propagation, `TaskTraceContext`, and `A2AStreamCancellation`.
+`npm test` builds the package and runs the Node built-in test runner (`node:test`) over `test/*.test.mjs`. The full suite contains 71 tests. Tests use in-memory OpenTelemetry exporters/readers and do not require an external Collector; the HTTP/protobuf exporter test starts a local loopback HTTP server on an ephemeral port and verifies POST paths, content type, and custom headers. `npm run test:identity` is a separate instance-identity smoke script and is not part of `npm test`.
+
+Tests cover YAML parity, definitions, validation, streaming parent/child semantics, extension rules, payload/redaction behavior, general logs and exceptions, metrics, config/environment handling (including PEM and DER CA validation and client certificate/private key checks), HTTP exporter paths and headers, runtime lifecycle and enable toggles, exporter replacement and its failure paths, instance identity, instrumentation scope and provider getters, Java-style diagnostic formatting and raw endpoint authority, propagation wrappers, `TaskTraceContext`, and `A2AStreamCancellation`.
 
 ## Signal definitions
 
-The three files under `src/config` are the bundled Java v1.0.0 Chinese resources (`observability/zh/a2at.yaml`, `agent.yaml`, `workflow.yaml`) copied verbatim; do not add a copyright header to YAML. `test/signal-definitions.test.mjs` pins their SHA-256 hashes, so any update must intentionally update the parity hashes and both language references/guides. `src/definitions.ts` loads the catalog at runtime and parses:
+The three files under `src/config` are the bundled Java v1.0.0 Chinese resources (`observability/zh/a2at.yaml`, `agent.yaml`, `workflow.yaml`) copied verbatim; do not add a copyright header to YAML. They are the source of truth for signal names, allowed and required attributes, types, units, and extension allowlists. `test/signal-definitions.test.mjs` pins their SHA-256 hashes, so any update must intentionally update the parity hashes and the English and Chinese [signal catalog](signal-catalog.md), [API references](api-reference.md), and [development guides](development-guide.md). `src/definitions.ts` loads the catalog at runtime and parses:
 
 - attributes (string, integer, boolean, string_array; signals mask; allowed values only for `extension.name`),
 - metrics (histogram/counter, integer/number, unit, allowed/required dimensions, optional `protocol: a2a`),
@@ -61,11 +65,19 @@ The SDK owns trace, metric, and log providers and does not replace the applicati
 - `close()` during an update causes the replacement to be shut down and the update to fail without installation.
 - Very large configuration timers are clamped to the Node.js timer range so they do not overflow to immediate timers.
 
+Additional provider and diagnostics details:
+
+- The SDK creates its tracer, meter, and logger with instrumentation scope `a2at.observability`; `test/sdk-runtime.test.mjs` checks the exported scope for traces, metrics, and logs.
+- `ObservabilitySdk` and its `Observability` facade both expose `getTracerProvider()`, `getMeterProvider()`, and `getLoggerProvider()`. The facade returns the same provider instances as the SDK; a standalone facade returns `undefined`. Third-party instrumentation controls its own enablement and lifecycle.
+- `trustedCertificate` (and `OTEL_EXPORTER_OTLP_CERTIFICATE`) is a file path to a PEM bundle or DER X.509 CA; DER input is converted to PEM for Node TLS. `clientCertificate` and `clientPrivateKey` are PEM file paths and must be supplied together. Custom CA and client TLS settings require an HTTPS endpoint.
+- `diagnosticSummary()` reports Java `Duration.toString()` style values (`PT1M`, `PT1H`, `PT10S`, `PT1M30S`, `PT0S`) and preserves the raw endpoint authority (host casing and explicit default ports) in `endpointOrigin`.
+- `TraceContextPropagation.wrapConsumer` and `wrapBiConsumer` restore the previous context after one- or two-argument callbacks, including on errors. `wrapExecutor` captures the active context at each `execute()` call (submission time), matching Java `wrap(Executor)`.
+
 `TraceContextPropagation.extract` and `TaskTraceContext` extract from `ROOT_CONTEXT`; `extractToCurrent` extracts from the active context and attaches. `TaskTraceContext` retains only `traceparent`/`tracestate` and exposes a frozen headers map.
 
 ## Module boundaries
 
-This repository is the TypeScript port of the Java core module only. Java-specific adapters (`observability-sdk-a2a-java`, `observability-sdk-log4j2`) are not ported. Portable core integration points are exported: `enrichA2ASpan`, `borrowA2ASpan`, `A2AStreamCancellation`, and the provider getters. The current OpenTelemetry JS Metrics SDK does not export exemplars even though the metric APIs accept a span/context; document this limitation rather than claiming exemplar support.
+This repository is the TypeScript port of the Java core module only. Java-specific adapters (`observability-sdk-a2a-java`, `observability-sdk-log4j2`) are not ported. Portable core integration points are exported: `enrichA2ASpan`, `borrowA2ASpan`, `A2AStreamCancellation`, and provider getters on both `ObservabilitySdk` and `Observability`. The current OpenTelemetry JS Metrics SDK does not export exemplars even though the metric APIs accept a span/context; document this limitation rather than claiming exemplar support. Parity is behavioral rather than a source-level clone: TypeScript uses promises, plain option objects, and callback-based context scoping instead of Java's `CompletableResultCode`, builders, and `Scope`; use the [API reference](api-reference.md) mapping when porting code.
 
 ## Commits and pull requests
 
@@ -75,3 +87,4 @@ This repository is the TypeScript port of the Java core module only. Java-specif
 - Add the 2026 Huawei Apache-2.0 copyright header to new source, test, example, and script files; do not add it to YAML, Markdown, or JSON files.
 - Submit pull requests from a personal fork; do not push commits directly to the upstream repository.
 - Write pull request titles and descriptions in English and include the verification performed.
+- For documentation-only changes, run `git diff --check` and check Markdown links. State whether code tests were run on a merged checkout or could not run because the documentation-only branch does not contain the test suite.
