@@ -28,6 +28,11 @@ import { W3CTraceContextPropagator } from "@opentelemetry/core";
 
 const PROPAGATOR = new W3CTraceContextPropagator();
 
+/** Structural executor accepted by wrapExecutor (Java Executor equivalent). */
+export interface TaskExecutor {
+  execute(task: () => void): void;
+}
+
 /** W3C Trace Context helpers for application transport carriers. */
 export class TraceContextPropagation {
   /** Captures the active context for an asynchronous task. */
@@ -43,6 +48,49 @@ export class TraceContextPropagation {
     if (!isContext(contextValue)) throw new TypeError("context is required");
     if (typeof task !== "function") throw new TypeError("task is required");
     return (...args: Args): Result => context.with(contextValue, () => task(...args));
+  }
+
+  /** Wraps a one-argument callback with the captured task or request context. */
+  static wrapConsumer<Value, Result = void>(
+    contextValue: Context,
+    callback: (value: Value) => Result,
+  ): (value: Value) => Result {
+    if (!isContext(contextValue)) throw new TypeError("context is required");
+    if (typeof callback !== "function") throw new TypeError("callback is required");
+    return (value: Value): Result => context.with(contextValue, () => callback(value));
+  }
+
+  /** Wraps a two-argument callback with the captured task or request context. */
+  static wrapBiConsumer<First, Second, Result = void>(
+    contextValue: Context,
+    callback: (first: First, second: Second) => Result,
+  ): (first: First, second: Second) => Result {
+    if (!isContext(contextValue)) throw new TypeError("context is required");
+    if (typeof callback !== "function") throw new TypeError("callback is required");
+    return (first: First, second: Second): Result =>
+      context.with(contextValue, () => callback(first, second));
+  }
+
+  /**
+   * Wraps an executor, capturing the active context each time execute() is
+   * called. Mirrors Java wrap(Executor) submission-time capture semantics.
+   */
+  static wrapExecutor(executor: TaskExecutor): TaskExecutor {
+    if (
+      executor === undefined || executor === null ||
+      typeof (executor as TaskExecutor).execute !== "function"
+    ) {
+      throw new TypeError("executor is required");
+    }
+    return {
+      execute(task: () => void): void {
+        if (typeof task !== "function") throw new TypeError("task is required");
+        const captured = context.active();
+        executor.execute(() => {
+          context.with(captured, task);
+        });
+      },
+    };
   }
 
   /** Injects the active context as W3C headers. */

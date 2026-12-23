@@ -55,7 +55,7 @@ test("SdkConfig defaults and diagnostic summary match Java settings", () => {
     endpointOrigin: "http://localhost:4317",
     protocol: "grpc",
     serviceName: "unknown_service",
-    metricInterval: "PT60S",
+    metricInterval: "PT1M",
     exportTimeout: "PT10S",
     histogramAggregation: "explicit_bucket_histogram",
     histogramAggregationSource: "default",
@@ -175,6 +175,49 @@ test("zero timeouts are allowed while negative or invalid values are rejected", 
   assert.throws(() => new SdkConfig({ spanBatch: { exportTimeoutMillis: -1 } }).resolve({}), /non-negative/);
   assert.throws(() => new SdkConfig({ spanBatch: { maxQueueSize: 10, maxExportBatchSize: 11 } }).resolve({}), /maxExportBatchSize/);
   assert.throws(() => new SdkConfig({ spanBatch: { maxQueueSize: 0 } }).resolve({}), /maxQueueSize/);
+});
+
+test("diagnostic durations follow Java Duration.toString formatting", () => {
+  const cases = [
+    [1, "PT0.001S"],
+    [100, "PT0.1S"],
+    [123, "PT0.123S"],
+    [1000, "PT1S"],
+    [1500, "PT1.5S"],
+    [5000, "PT5S"],
+    [60_000, "PT1M"],
+    [60_001, "PT1M0.001S"],
+    [61_500, "PT1M1.5S"],
+    [90_000, "PT1M30S"],
+    [3_600_000, "PT1H"],
+    [3_723_040, "PT1H2M3.04S"],
+    [86_400_000, "PT24H"],
+  ];
+  assert.equal(new SdkConfig({ exportTimeoutMillis: 0 }).diagnosticSummary({}).exportTimeout, "PT0S");
+  for (const [millis, expected] of cases) {
+    const summary = new SdkConfig({
+      metricIntervalMillis: millis,
+      exportTimeoutMillis: millis,
+    }).diagnosticSummary({});
+    assert.equal(summary.metricInterval, expected, `metricInterval ${millis}`);
+    assert.equal(summary.exportTimeout, expected, `exportTimeout ${millis}`);
+  }
+});
+
+test("diagnostic endpointOrigin keeps Java raw authority casing and explicit ports", () => {
+  const cases = [
+    ["https://Collector.Example:443/path", "https://Collector.Example:443"],
+    ["http://LOCALHOST:80", "http://LOCALHOST:80"],
+    ["https://Collector.Example:443/", "https://Collector.Example:443"],
+    ["http://[::1]:4317/private", "http://[::1]:4317"],
+  ];
+  for (const [endpoint, expected] of cases) {
+    const resolved = new SdkConfig({ endpoint }).resolve({});
+    assert.equal(resolved.diagnostics.endpointOrigin, expected, endpoint);
+    assert.equal(new SdkConfig({ endpoint }).diagnosticSummary({}).endpointOrigin, expected, endpoint);
+  }
+  const configured = new SdkConfig({ endpoint: "https://Collector.Example:443/path" }).resolve({});
+  assert.equal(configured.endpoint, "https://Collector.Example:443/path");
 });
 
 test("configuration errors are sanitized and name the setting", () => {
