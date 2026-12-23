@@ -1,10 +1,34 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the License); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an AS IS BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
+import { X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createSecureContext } from "node:tls";
 import { URL } from "node:url";
 
 const HEADER_NAME = /^[a-z0-9][a-z0-9_.-]*$/;
+const INTEGER_TEXT = /^[+-]?\d+$/;
+const PEM_CERTIFICATE = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
 
 export type OtlpProtocol = "grpc" | "http/protobuf";
+export type HistogramAggregation = "explicit_bucket_histogram" | "base2_exponential_bucket_histogram";
+export type ConfigSource = "builder" | "environment" | "default";
 
 export interface BatchConfig {
   maxQueueSize?: number;
@@ -26,6 +50,12 @@ export interface SdkConfigOptions {
   enabled?: boolean;
   spanBatch?: BatchConfig;
   logBatch?: BatchConfig;
+  /** Histogram aggregation for metric instruments. Defaults to explicit_bucket_histogram. */
+  histogramAggregation?: HistogramAggregation | string;
+  /** Export A2A request/response attributes and message bodies. Defaults to true. */
+  captureA2aPayloads?: boolean;
+  /** Redact credentials and URL details. Defaults to false. */
+  redactSensitiveData?: boolean;
 }
 
 export interface ResolvedBatchConfig {
@@ -48,6 +78,11 @@ export interface ResolvedSdkConfig {
   enabled: boolean;
   spanBatch: ResolvedBatchConfig;
   logBatch: ResolvedBatchConfig;
+  histogramAggregation: HistogramAggregation;
+  captureA2aPayloads: boolean;
+  redactSensitiveData: boolean;
+  /** Non-secret diagnostic snapshot of this resolved configuration. */
+  diagnostics: Readonly<Record<string, string>>;
 }
 
 /** OTLP configuration. Durations in this API are expressed in milliseconds. */
@@ -55,14 +90,23 @@ export class SdkConfig {
   constructor(readonly options: SdkConfigOptions = {}) {}
 
   resolve(environ: NodeJS.ProcessEnv = process.env): ResolvedSdkConfig {
-    const protocolValue = select(this.options.protocol, environ.OTEL_EXPORTER_OTLP_PROTOCOL, "grpc").toLowerCase();
+    const env = environ ?? {};
+    const options = this.options ?? {};
+
+    const protocolSource = sourceOf(options.protocol !== undefined, env.OTEL_EXPORTER_OTLP_PROTOCOL);
+    const protocolValue = select(options.protocol, env.OTEL_EXPORTER_OTLP_PROTOCOL, "grpc").toLowerCase();
     if (protocolValue !== "grpc" && protocolValue !== "http/protobuf") {
       throw new TypeError("Invalid OTEL_EXPORTER_OTLP_PROTOCOL");
     }
     const protocol: OtlpProtocol = protocolValue;
+
+    const endpointSource = sourceOf(options.endpoint !== undefined, env.OTEL_EXPORTER_OTLP_ENDPOINT);
     const defaultEndpoint = protocol === "grpc" ? "http://localhost:4317" : "http://localhost:4318";
-    const endpoint = select(this.options.endpoint, environ.OTEL_EXPORTER_OTLP_ENDPOINT, defaultEndpoint).replace(/\/+$/, "");
+    const endpoint = select(options.endpoint, env.OTEL_EXPORTER_OTLP_ENDPOINT, defaultEndpoint).replace(/\/+$/, "");
     let parsedEndpoint: URL;
+    if (!/^https?:\/\/[^/?#]/i.test(endpoint)) {
+      throw new TypeError("Invalid OTEL_EXPORTER_OTLP_ENDPOINT");
+    }
     try {
       parsedEndpoint = new URL(endpoint);
     } catch {
@@ -79,26 +123,62 @@ export class SdkConfig {
       throw new TypeError("Invalid OTEL_EXPORTER_OTLP_ENDPOINT");
     }
 
-    const serviceName = select(this.options.serviceName, environ.OTEL_SERVICE_NAME, "unknown_service");
-    if (!serviceName.trim()) throw new TypeError("serviceName is empty");
-    const enabled = this.options.enabled ?? true;
-    if (typeof enabled !== "boolean") throw new TypeError("enabled must be a boolean");
+    const histogramSource = sourceOf(
+      options.histogramAggregation !== undefined,
+      env.OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION,
+    );
+    const histogramRaw = select(
+      options.histogramAggregation,
+      env.OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION,
+      "explicit_bucket_histogram",
+    );
+    if (typeof histogramRaw !== "string") {
+      throw new TypeError("Invalid OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION");
+    }
+    const histogramAggregation = histogramRaw.toLowerCase();
+    if (
+      histogramAggregation !== "explicit_bucket_histogram" &&
+      histogramAggregation !== "base2_exponential_bucket_histogram"
+    ) {
+      throw new TypeError("Invalid OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION");
+    }
 
+    const serviceNameSource = sourceOf(options.serviceName !== undefined, env.OTEL_SERVICE_NAME);
+    const serviceName = select(options.serviceName, env.OTEL_SERVICE_NAME, "unknown_service");
+    if (typeof serviceName !== "string" || !serviceName.trim()) throw new TypeError("serviceName is empty");
+    const enabled = options.enabled ?? true;
+    if (typeof enabled !== "boolean") throw new TypeError("enabled must be a boolean");
+    const captureA2aPayloads = options.captureA2aPayloads ?? true;
+    if (typeof captureA2aPayloads !== "boolean") throw new TypeError("captureA2aPayloads must be a boolean");
+    const redactSensitiveData = options.redactSensitiveData ?? false;
+    if (typeof redactSensitiveData !== "boolean") throw new TypeError("redactSensitiveData must be a boolean");
+
+    const metricIntervalSource = sourceOf(
+      options.metricIntervalMillis !== undefined,
+      env.OTEL_METRIC_EXPORT_INTERVAL,
+    );
     const metricIntervalMillis = positiveInteger(
-      this.options.metricIntervalMillis ?? parseEnvironmentMillis(environ.OTEL_METRIC_EXPORT_INTERVAL, 60_000),
+      options.metricIntervalMillis ?? parseEnvironmentMillis(env.OTEL_METRIC_EXPORT_INTERVAL, 60_000, "Invalid OTEL_METRIC_EXPORT_INTERVAL"),
       "Invalid OTEL_METRIC_EXPORT_INTERVAL",
     );
+    const exportTimeoutSource = sourceOf(
+      options.exportTimeoutMillis !== undefined,
+      env.OTEL_EXPORTER_OTLP_TIMEOUT,
+    );
     const exportTimeoutMillis = nonNegativeInteger(
-      this.options.exportTimeoutMillis ?? parseEnvironmentMillis(environ.OTEL_EXPORTER_OTLP_TIMEOUT, 10_000),
-      "Invalid OTEL_EXPORTER_OTLP_TIMEOUT",
+      options.exportTimeoutMillis ?? parseEnvironmentMillis(env.OTEL_EXPORTER_OTLP_TIMEOUT, 10_000, "Invalid OTLP export timeout"),
+      "Invalid OTLP export timeout",
     );
 
-    const sourceHeaders = this.options.headers ?? parseHeaders(environ.OTEL_EXPORTER_OTLP_HEADERS);
+    const headersSource = sourceOf(options.headers !== undefined, env.OTEL_EXPORTER_OTLP_HEADERS);
+    const sourceHeaders = options.headers !== undefined
+      ? options.headers
+      : parseHeaders(env.OTEL_EXPORTER_OTLP_HEADERS);
     const headers = normalizeHeaders(sourceHeaders);
 
-    const caPath = this.options.trustedCertificate ?? environ.OTEL_EXPORTER_OTLP_CERTIFICATE;
-    const clientCertificatePath = this.options.clientCertificate;
-    const clientPrivateKeyPath = this.options.clientPrivateKey;
+    const caPath = options.trustedCertificate ?? env.OTEL_EXPORTER_OTLP_CERTIFICATE;
+    const clientCertificatePath = options.clientCertificate;
+    const clientPrivateKeyPath = options.clientPrivateKey;
     if (caPath && parsedEndpoint.protocol !== "https:") {
       throw new TypeError("OTEL_EXPORTER_OTLP_CERTIFICATE requires an https endpoint");
     }
@@ -113,10 +193,10 @@ export class SdkConfig {
     let clientCertificateData: Buffer | undefined;
     let clientPrivateKeyData: Buffer | undefined;
     try {
-      if (caPath) trustedCertificateData = readCertificate(caPath, "Invalid OTEL_EXPORTER_OTLP_CERTIFICATE");
+      if (caPath) trustedCertificateData = readTrustedCertificate(caPath);
       if (clientCertificatePath && clientPrivateKeyPath) {
-        clientCertificateData = readCertificate(clientCertificatePath, "Invalid OTLP client certificate");
-        clientPrivateKeyData = readFileSync(clientPrivateKeyPath);
+        clientCertificateData = readClientCertificate(clientCertificatePath, "Invalid OTLP client certificate");
+        clientPrivateKeyData = readPrivateKey(clientPrivateKeyPath);
         createSecureContext({
           ca: trustedCertificateData,
           cert: clientCertificateData,
@@ -125,9 +205,28 @@ export class SdkConfig {
       } else if (trustedCertificateData) {
         createSecureContext({ ca: trustedCertificateData });
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof TypeError) throw error;
       throw new TypeError("Invalid OTLP TLS configuration");
     }
+
+    const diagnostics: Readonly<Record<string, string>> = Object.freeze({
+      endpointOrigin: parsedEndpoint.origin,
+      protocol,
+      serviceName,
+      metricInterval: formatDuration(metricIntervalMillis),
+      exportTimeout: formatDuration(exportTimeoutMillis),
+      histogramAggregation,
+      histogramAggregationSource: histogramSource,
+      captureA2aPayloads: String(captureA2aPayloads),
+      redactSensitiveData: String(redactSensitiveData),
+      endpointSource,
+      protocolSource,
+      serviceNameSource,
+      metricIntervalSource,
+      exportTimeoutSource,
+      headersSource,
+    });
 
     const result: ResolvedSdkConfig = {
       endpoint,
@@ -137,27 +236,65 @@ export class SdkConfig {
       exportTimeoutMillis,
       headers,
       enabled,
-      spanBatch: resolveBatch(this.options.spanBatch, { maxQueueSize: 2048, maxExportBatchSize: 512, scheduleDelayMillis: 5000, exportTimeoutMillis: 30000 }),
-      logBatch: resolveBatch(this.options.logBatch, { maxQueueSize: 2048, maxExportBatchSize: 512, scheduleDelayMillis: 1000, exportTimeoutMillis: 30000 }),
+      spanBatch: resolveBatch(options.spanBatch, {
+        maxQueueSize: 2048,
+        maxExportBatchSize: 512,
+        scheduleDelayMillis: 5000,
+        exportTimeoutMillis: 30000,
+      }),
+      logBatch: resolveBatch(options.logBatch, {
+        maxQueueSize: 2048,
+        maxExportBatchSize: 512,
+        scheduleDelayMillis: 1000,
+        exportTimeoutMillis: 30000,
+      }),
+      histogramAggregation,
+      captureA2aPayloads,
+      redactSensitiveData,
+      diagnostics,
     };
     if (trustedCertificateData) result.trustedCertificateData = trustedCertificateData;
     if (clientCertificateData) result.clientCertificateData = clientCertificateData;
     if (clientPrivateKeyData) result.clientPrivateKeyData = clientPrivateKeyData;
     return result;
   }
+
+  /**
+   * Returns non-secret settings and their origins. Endpoint paths, headers, and
+   * TLS material are omitted. The endpoint is reduced to scheme://authority.
+   */
+  diagnosticSummary(environ: NodeJS.ProcessEnv = process.env): Readonly<Record<string, string>> {
+    return this.resolve(environ).diagnostics;
+  }
 }
 
 function resolveBatch(config: BatchConfig | undefined, defaults: ResolvedBatchConfig): ResolvedBatchConfig {
-  const result = { ...defaults, ...config };
+  if (config !== undefined && (config === null || typeof config !== "object" || Array.isArray(config))) {
+    throw new TypeError("Invalid batch processor configuration");
+  }
+  const result: ResolvedBatchConfig = { ...defaults };
+  if (config) {
+    for (const key of ["maxQueueSize", "maxExportBatchSize", "scheduleDelayMillis", "exportTimeoutMillis"] as const) {
+      const value = config[key];
+      if (value !== undefined) result[key] = value;
+    }
+  }
   if (!Number.isSafeInteger(result.maxQueueSize) || result.maxQueueSize < 1) {
     throw new TypeError("maxQueueSize must be positive");
   }
-  if (!Number.isSafeInteger(result.maxExportBatchSize) || result.maxExportBatchSize < 1 || result.maxExportBatchSize > result.maxQueueSize) {
+  if (
+    !Number.isSafeInteger(result.maxExportBatchSize) ||
+    result.maxExportBatchSize < 1 ||
+    result.maxExportBatchSize > result.maxQueueSize
+  ) {
     throw new TypeError("maxExportBatchSize must be positive and no larger than maxQueueSize");
   }
-  for (const [name, value] of [["scheduleDelayMillis", result.scheduleDelayMillis], ["exportTimeoutMillis", result.exportTimeoutMillis]] as const) {
-    if (!Number.isFinite(value) || value < 0 || (name === "scheduleDelayMillis" && value === 0)) {
-      throw new TypeError(`${name} must be ${name === "scheduleDelayMillis" ? "positive" : "non-negative"}`);
+  for (const [name, value] of [
+    ["scheduleDelayMillis", result.scheduleDelayMillis],
+    ["exportTimeoutMillis", result.exportTimeoutMillis],
+  ] as const) {
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+      throw new TypeError(`${name} must be non-negative`);
     }
   }
   return result;
@@ -167,10 +304,16 @@ function select(explicit: string | undefined, environment: string | undefined, f
   return explicit ?? (environment?.trim() ? environment : fallback);
 }
 
-function parseEnvironmentMillis(value: string | undefined, fallback: number): number {
+function sourceOf(explicit: boolean, environment: string | undefined): ConfigSource {
+  return explicit ? "builder" : environment !== undefined && environment.trim() !== "" ? "environment" : "default";
+}
+
+function parseEnvironmentMillis(value: string | undefined, fallback: number, message: string): number {
   if (value === undefined || value.trim() === "") return fallback;
-  const result = Number(value);
-  if (!Number.isSafeInteger(result)) throw new TypeError("Invalid OTLP duration environment variable");
+  const text = value;
+  if (!INTEGER_TEXT.test(text)) throw new TypeError(message);
+  const result = Number(text);
+  if (!Number.isSafeInteger(result)) throw new TypeError(message);
   return result;
 }
 
@@ -192,6 +335,7 @@ function parseHeaders(value: string | undefined): Record<string, string> {
       const separator = pair.indexOf("=");
       if (separator < 1) throw new Error();
       const name = pair.slice(0, separator);
+      // Java URLDecoder semantics: %XX decoding and '+' as space.
       const headerValue = decodeURIComponent(pair.slice(separator + 1).replace(/\+/g, " "));
       if (Object.hasOwn(headers, name)) throw new Error();
       headers[name] = headerValue;
@@ -202,12 +346,20 @@ function parseHeaders(value: string | undefined): Record<string, string> {
   return headers;
 }
 
-function normalizeHeaders(headers: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
+function normalizeHeaders(headers: Readonly<Record<string, string>> | null | undefined): Readonly<Record<string, string>> {
   const normalized: Record<string, string> = {};
   try {
+    if (headers === null || headers === undefined || typeof headers !== "object" || Array.isArray(headers)) {
+      throw new Error();
+    }
     for (const [name, value] of Object.entries(headers)) {
       const key = name.toLowerCase();
-      if (!HEADER_NAME.test(key) || typeof value !== "string" || /[\r\n\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value) || Object.hasOwn(normalized, key)) {
+      if (
+        !HEADER_NAME.test(key) ||
+        typeof value !== "string" ||
+        /[\r\n\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value) ||
+        Object.hasOwn(normalized, key)
+      ) {
         throw new Error();
       }
       normalized[key] = value;
@@ -218,10 +370,77 @@ function normalizeHeaders(headers: Readonly<Record<string, string>>): Readonly<R
   return Object.freeze(normalized);
 }
 
-function readCertificate(path: string, errorMessage: string): Buffer {
-  const data = readFileSync(path);
+function readTrustedCertificate(path: string): Buffer {
+  const errorMessage = "Invalid OTEL_EXPORTER_OTLP_CERTIFICATE";
+  let data: Buffer;
+  try {
+    data = readFileSync(path);
+  } catch {
+    throw new TypeError(errorMessage);
+  }
+  if (data.length === 0) {
+    throw new TypeError(errorMessage);
+  }
+  if (data.includes(Buffer.from("-----BEGIN CERTIFICATE-----"))) {
+    try {
+      validatePemCertificates(data.toString("ascii"));
+    } catch {
+      throw new TypeError(errorMessage);
+    }
+    return data;
+  }
+  try {
+    // Java accepts either PEM or DER X.509 CA input; Node's TLS options require PEM.
+    return Buffer.from(new X509Certificate(data).toString());
+  } catch {
+    throw new TypeError(errorMessage);
+  }
+}
+
+function readClientCertificate(path: string, errorMessage: string): Buffer {
+  let data: Buffer;
+  try {
+    data = readFileSync(path);
+  } catch {
+    throw new TypeError(errorMessage);
+  }
   if (data.length === 0 || !data.includes(Buffer.from("-----BEGIN CERTIFICATE-----"))) {
     throw new TypeError(errorMessage);
   }
+  try {
+    validatePemCertificates(data.toString("ascii"));
+  } catch {
+    throw new TypeError(errorMessage);
+  }
   return data;
+}
+
+function validatePemCertificates(pem: string): void {
+  const blocks = pem.match(PEM_CERTIFICATE);
+  if (!blocks || blocks.length === 0) throw new Error("No certificates found");
+  for (const block of blocks) new X509Certificate(block);
+}
+
+function readPrivateKey(path: string): Buffer {
+  let data: Buffer;
+  try {
+    data = readFileSync(path);
+  } catch {
+    throw new TypeError("Invalid OTLP client private key");
+  }
+  if (
+    !data.includes(Buffer.from("-----BEGIN ")) ||
+    !data.includes(Buffer.from("PRIVATE KEY-----")) ||
+    !data.includes(Buffer.from("-----END "))
+  ) {
+    throw new TypeError("Invalid OTLP client private key");
+  }
+  return data;
+}
+
+/** Formats a millisecond duration as an ISO-8601-like PT...S string for diagnostics. */
+function formatDuration(millis: number): string {
+  if (millis === 0) return "PT0S";
+  const seconds = millis / 1000;
+  return `PT${Number.isInteger(seconds) ? seconds : String(seconds)}S`;
 }
