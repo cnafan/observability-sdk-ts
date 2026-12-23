@@ -33,5 +33,6 @@ export type { LogOptions, LogRecordOptions, MetricOptions, ObservabilityPolicy }
 export { ObservationSpan } from "./span.js";
 export { ObservabilitySdk } from "./sdk.js";
 export { TraceContextPropagation } from "./propagation.js";
+export { TaskTraceContext } from "./task-trace-context.js";
 export { A2AStreamCancellation } from "./a2a-stream-cancellation.js";
 export { SignalNames } from "./signal-names.js";
