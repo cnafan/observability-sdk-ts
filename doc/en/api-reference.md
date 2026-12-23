@@ -151,6 +151,13 @@ executor.execute(() =&gt; {
 
 `A2AStreamCancellation` is a `SpanProcessor` registered automatically by `ObservabilitySdk`. `A2AStreamCancellation.makeCurrent(extension?)` returns a disposable scope (`{ dispose() }`) that marks a synchronous stream cancellation. A `SERVER` span named `SendStreamingMessage-end` started inside that scope receives `gen_ai.agent.a2a.operation.name=SendStreamingMessage` and `a2a.stream.cancelled=true`; if `extension` is a known extension name, `gen_ai.agent.a2at.extension.name` is written in lowercase. The processor can also be installed manually on a `TracerProvider`.
 
+<a id="a2a-adapter"></a>
+## A2A adapter
+
+The optional in-repo `openan-observability-sdk-a2a` package (in `a2a/`) observes the official A2A JavaScript SDK through its `A2APlugin` hooks. It is not part of the core package, is not separately published on npm, and does not change the core `openan-observability-sdk` dependency surface. It requires an `@a2a-js/sdk` build with the `@a2a-js/sdk/plugins` entry point: published 1.3.0 does not contain `A2APlugin`, so use a later official release or prepare the pinned official commit locally with `a2a/scripts/prepare-a2a-sdk.mjs`. Register the plugin on the official `Client`/`ClientFactory` config and in `DefaultRequestHandler` options; `createA2APlugin(observe, options)` accepts optional `attributeProvider` and `responseObserver` callbacks.
+
+See the [A2A adapter integration guide](a2a-integration.md) for dependency status, build and test commands, client and server registration, recorded spans and metrics, W3C propagation, attribute mapping, and limitations.
+
 ## SignalNames
 
 `SignalNames` is a frozen namespace object with `Trace`, `Metric`, `Log`, and `Attribute` frozen groups. The constants match Java `SignalNames`: 19 trace constants (16 A2A names plus `step.`, `substep.`, and `workflow`), 17 metrics, 5 logs, and 65 attributes.
@@ -192,7 +199,7 @@ The table maps common Java SDK idioms to TypeScript. It is a usage guide, not a 
 ## Known limitations
 
 - The current OpenTelemetry JS Metrics SDK accepts a context on metric recording but does not export exemplars. The Java SDK can export exemplars.
-- Java-only adapter modules are not ported; use the low-level A2A APIs and provider getters with external implementations.
+- Java-only adapter modules are not part of the core; use the low-level A2A APIs and provider getters with external implementations, or the optional [A2A adapter](#a2a-adapter) for the official JavaScript SDK hooks.
 - The SDK does not replace the application's global tracer, meter, or logger providers. It installs the OpenTelemetry asynchronous context manager only when none is already registered.
 - Very large timer values are clamped to the Node.js timer range for batch processors and the periodic metric reader.
 - TypeScript uses promises and callbacks instead of Java's `CompletableResultCode`, `Scope`, and `AutoCloseable`; see the mapping table above.

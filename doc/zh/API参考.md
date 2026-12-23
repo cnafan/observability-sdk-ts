@@ -151,6 +151,13 @@ executor.execute(() =&gt; {
 
 `A2AStreamCancellation` 是 `SpanProcessor`，由 `ObservabilitySdk` 自动注册。`A2AStreamCancellation.makeCurrent(extension?)` 返回可释放作用域（`{ dispose() }`），标记同步流取消。作用域内启动的 `SERVER` 类型 `SendStreamingMessage-end` Span 会写入 `gen_ai.agent.a2a.operation.name=SendStreamingMessage` 与 `a2a.stream.cancelled=true`；若 `extension` 是已知扩展名，还会以小写写入 `gen_ai.agent.a2at.extension.name`。该处理器也可手动安装到 `TracerProvider`。
 
+<a id="a2a-adapter"></a>
+## A2A 适配包
+
+仓库内可选包 `openan-observability-sdk-a2a`（`a2a/` 目录）通过实现官方 A2A JavaScript SDK 的 `A2APlugin` 钩子进行观测。它不属于核心包，尚未单独发布到 npm，也不会改变核心 `openan-observability-sdk` 的依赖面。它需要包含 `@a2a-js/sdk/plugins` 入口的 `@a2a-js/sdk` 构建：已发布的 1.3.0 尚无 `A2APlugin`，请使用官方后续发布版本，或用 `a2a/scripts/prepare-a2a-sdk.mjs` 在本地准备固定的官方提交。将插件注册到官方 `Client`/`ClientFactory` 配置与 `DefaultRequestHandler` 的 options；`createA2APlugin(observe, options)` 支持可选的 `attributeProvider` 与 `responseObserver` 回调。
+
+依赖现状、构建与测试命令、客户端与服务端注册、记录的 Span 与 Metric、W3C 传播、属性映射与限制见 [A2A 集成指南](A2A集成指南.md)。
+
 ## SignalNames
 
 `SignalNames` 是冻结命名空间对象，含 `Trace`、`Metric`、`Log`、`Attribute` 冻结分组。常量与 Java `SignalNames` 一致：19 个 Trace 常量（16 个 A2A 名称加 `step.`、`substep.`、`workflow`）、17 个 Metric、5 个 Log、65 个 Attribute。
@@ -193,7 +200,7 @@ executor.execute(() =&gt; {
 ## 已知限制
 
 - 当前 OpenTelemetry JS Metrics SDK 接受 Metric 记录时的上下文，但不导出 exemplars；Java SDK 可导出。
-- 不移植 Java 专用适配模块；外部实现请使用低层 A2A API 与 Provider getter。
+- Java 专用适配模块不属于核心；外部实现可使用低层 A2A API 与 Provider getter，或使用面向官方 JavaScript SDK 钩子的可选 [A2A 适配包](#a2a-adapter)。
 - SDK 不会替换应用的全局 Tracer、Meter、Logger Provider；只有尚未注册 Context Manager 时才安装 OpenTelemetry 异步上下文管理器。
 - 批处理器与周期 Metric Reader 的超大定时值会被限制到 Node.js 定时器范围内。
 - TypeScript 使用 Promise 与回调，而不是 Java 的 `CompletableResultCode`、`Scope` 与 `AutoCloseable`；见上表。
