@@ -26,7 +26,8 @@
     "prepack": "npm run build",
     "prepare:a2a-sdk": "node scripts/prepare-a2a-sdk.mjs",
     "typecheck": "node scripts/prepare-a2a-sdk.mjs && tsc --noEmit -p tsconfig.json",
-    "test": "npm run build && node --test test/*.test.mjs"
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:consumer": "node scripts/consumer-smoke.mjs"
   },
   "repository": {
     "type": "git",
