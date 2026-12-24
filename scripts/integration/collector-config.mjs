@@ -128,8 +128,9 @@ export function buildCollectorConfig(options = {}) {
 export function dockerRunArgs(options) {
   const { image, name, tempDir, hostPorts } = options;
   const containerPorts = options.containerPorts ?? CONTAINER_PORTS;
+  const profiles = options.profiles ?? SECURITY_PROFILES;
   const args = ["run", "--detach", "--rm", "--name", name, "-v", `${tempDir}:/smoke`];
-  for (const profile of SECURITY_PROFILES) {
+  for (const profile of profiles) {
     for (const key of ["grpc", "http"]) {
       args.push("-p", `127.0.0.1:${hostPorts[profile.name][key]}:${containerPorts[profile.name][key]}`);
     }
@@ -195,6 +196,26 @@ export function flattenAttributes(attributes = []) {
     if (entry && typeof entry.key === "string") result[entry.key] = anyValue(entry.value);
   }
   return result;
+}
+
+/**
+ * Collects the resource `service.name` of every trace, log, and metric batch
+ * in the given parsed file-exporter documents. Used by the security smoke to
+ * prove that rejected exports never reached the Collector.
+ */
+export function collectServiceNames(documents) {
+  const names = new Set();
+  const add = (resource) => {
+    const name = flattenAttributes(resource?.attributes)["service.name"];
+    if (typeof name === "string") names.add(name);
+  };
+  for (const document of documents) {
+    if (document === null || typeof document !== "object") continue;
+    for (const resourceSpans of document.resourceSpans ?? []) add(resourceSpans.resource);
+    for (const resourceLogs of document.resourceLogs ?? []) add(resourceLogs.resource);
+    for (const resourceMetrics of document.resourceMetrics ?? []) add(resourceMetrics.resource);
+  }
+  return names;
 }
 
 function numeric(value) {
