@@ -17,9 +17,23 @@ npm run test:identity</code></pre>
 
 The package uses strict TypeScript, NodeNext module resolution, and declaration output. The build copies the YAML signal catalog beside the compiled modules so installed packages can load it from `dist/config`.
 
-`npm test` builds the package and runs the Node built-in test runner (`node:test`) over `test/*.test.mjs`. The full suite contains 71 tests. Tests use in-memory OpenTelemetry exporters/readers and do not require an external Collector; the HTTP/protobuf exporter test starts a local loopback HTTP server on an ephemeral port and verifies POST paths, content type, and custom headers. `npm run test:identity` is a separate instance-identity smoke script and is not part of `npm test`.
+`npm test` builds the package and runs the Node built-in test runner (`node:test`) over `test/*.test.mjs`. The full suite contains 83 tests. Tests use in-memory OpenTelemetry exporters/readers and do not require an external Collector; the HTTP/protobuf exporter test starts a local loopback HTTP server on an ephemeral port and verifies POST paths, content type, and custom headers. `npm run test:identity` is a separate instance-identity smoke script and is not part of `npm test`.
 
-Tests cover YAML parity, definitions, validation, streaming parent/child semantics, extension rules, payload/redaction behavior, general logs and exceptions, metrics, config/environment handling (including PEM and DER CA validation and client certificate/private key checks), HTTP exporter paths and headers, runtime lifecycle and enable toggles, exporter replacement and its failure paths, instance identity, instrumentation scope and provider getters, Java-style diagnostic formatting and raw endpoint authority, propagation wrappers, `TaskTraceContext`, and `A2AStreamCancellation`.
+Tests cover YAML parity, definitions, validation, streaming parent/child semantics, extension rules, payload/redaction behavior, general logs and exceptions, metrics, config/environment handling (including PEM and DER CA validation and client certificate/private key checks), HTTP exporter paths and headers, runtime lifecycle and enable toggles, exporter replacement and its failure paths, instance identity, instrumentation scope and provider getters, Java-style diagnostic formatting and raw endpoint authority, propagation wrappers, `TaskTraceContext`, `A2AStreamCancellation`, and the Collector smoke helpers (config generation, `docker run` arguments, probe matrix, NDJSON parsing, and signal lookup).
+
+### Integration smoke tests
+
+The default `npm test` stays offline and Docker-free. Two opt-in scripts exercise the real network path end to end:
+
+| Command | What it runs | Requirements |
+| :--- | :--- | :--- |
+| `npm run test:collector` | One real `otel/opentelemetry-collector:0.139.0` container with OTLP gRPC and HTTP/protobuf receivers for plaintext, server TLS, and mutual TLS (six modes), then a trace, a `workflow.count` counter, and a log exported through the public `ObservabilitySdk` for each mode | Docker with the image cached or pullable (`OPENAN_COLLECTOR_IMAGE` overrides the image), OpenSSL (`openssl` on `PATH`, `OPENSSL_BIN`, or Git for Windows' bundled `openssl.exe`) |
+| `npm run test:a2a` | A real Express server using the official `@a2a-js/sdk` handlers and `DefaultRequestHandler`, driven by the official `ClientFactory`/`Client` over loopback HTTP: JSON-RPC unary and streaming, HTTP+JSON unary | The `a2a` package dependencies; no Docker or external network |
+| `npm run test:integration` | Both scripts in order | Both of the above |
+
+`npm run test:collector` generates a throwaway CA, a server certificate (SAN `localhost` + `127.0.0.1`, EKU serverAuth), and a client certificate (EKU clientAuth) in a temporary directory with OpenSSL. It waits for the six receiver ports, exports the signals for each mode, then reads the JSON written by the Collector `file` exporter and asserts the resource `service.name`, instrumentation scope, signal names, attributes, trace correlation, log body/severity/event name, and span status. It exits with `SKIP:` and status 0 when Docker or OpenSSL is missing unless `-- --strict` is passed; `-- --keep` keeps the temporary directory for inspection. The container is removed in a `finally` block.
+
+`npm run test:a2a` builds the root package and `a2a`, starts an Express server with the official agent-card, JSON-RPC, and REST handlers and a `DefaultRequestHandler` that runs a small streaming `AgentExecutor` emitting task, status, artifact, and completion events. The official client sends a JSON-RPC unary request, a JSON-RPC streaming request, and an HTTP+JSON unary request. Assertions cover the response payloads; client and server spans sharing one trace with the server span parented to the client span (proving W3C `traceparent` injection and extraction); four event child spans plus the end child span on both sides for the stream; and the client duration metrics (`gen_ai.client.operation.duration` and `gen_ai.agent.a2a.streaming.duration`). All exporters are in-memory OTel ones, so the script is fast and needs no Docker.
 
 ## Signal definitions
 
