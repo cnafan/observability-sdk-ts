@@ -210,6 +210,8 @@ bridge.info("workflow started", {
 });
 </code></pre>
 
+完整可运行的示例见 [examples/log_bridge.ts](examples/log_bridge.ts)，覆盖结构化与通用两种模式、marker 过滤、远程 Trace 回退以及时间戳/异常转发。
+
 ## OTLP 配置
 
 TypeScript 配置 API 中的时长单位为毫秒。显式 `SdkConfig` 选项优先于非空环境变量值，环境变量值优先于默认值；每个配置项独立解析。显式 `headers` 会整体替换环境变量 Header 集合，而不是与其合并。

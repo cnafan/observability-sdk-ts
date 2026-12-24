@@ -158,6 +158,8 @@ executor.execute(() =&gt; {
 - `attributes` 会被浅拷贝，`traceId` 与 `spanId` 始终被删除。若二者都是合法的小写 W3C hex（32 位与 16 位），桥接会构造 remote sampled `SpanContext`（`trace.setSpanContext(ROOT_CONTEXT, { traceId, spanId, traceFlags: TraceFlags.SAMPLED, isRemote: true })`）。结构化模式用该远程上下文替代当前上下文；通用模式在 `record.context` 或 active context 中存在有效 Span 时使用当前上下文，否则使用远程上下文。
 - 结构化模式从不转发 `timestamp` 与 `exception`；通用模式会转发两者。SDK 关闭后 `isEnabled()` 仍为 `true`（与直接调用门面一致），因此 `emit` 返回 `true`，记录由 SDK 静默丢弃。
 
+完整可运行的示例见 [examples/log_bridge.ts](../../examples/log_bridge.ts)。
+
 ## A2AStreamCancellation
 
 `A2AStreamCancellation` 是 `SpanProcessor`，由 `ObservabilitySdk` 自动注册。`A2AStreamCancellation.makeCurrent(extension?)` 返回可释放作用域（`{ dispose() }`），标记同步流取消。作用域内启动的 `SERVER` 类型 `SendStreamingMessage-end` Span 会写入 `gen_ai.agent.a2a.operation.name=SendStreamingMessage` 与 `a2a.stream.cancelled=true`；若 `extension` 是已知扩展名，还会以小写写入 `gen_ai.agent.a2at.extension.name`。该处理器也可手动安装到 `TracerProvider`。

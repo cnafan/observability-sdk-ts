@@ -157,6 +157,8 @@ executor.execute(() =&gt; {
 - `attributes` is shallow-copied; `traceId` and `spanId` are always deleted. When both are valid lowercase W3C hex (32 and 16 characters), the bridge creates a remote sampled `SpanContext` (`trace.setSpanContext(ROOT_CONTEXT, { traceId, spanId, traceFlags: TraceFlags.SAMPLED, isRemote: true })`). Structured mode uses that remote context in place of the active context. General mode uses `record.context` or the active context when it contains a valid span, otherwise the remote context.
 - Structured mode never forwards `timestamp` or `exception`. General mode forwards both. A closed SDK keeps `isEnabled() === true` (same as calling the facade directly), so `emit` returns `true` and the SDK silently drops the record.
 
+A complete runnable example is in [examples/log_bridge.ts](../../examples/log_bridge.ts).
+
 ## A2AStreamCancellation
 
 `A2AStreamCancellation` is a `SpanProcessor` registered automatically by `ObservabilitySdk`. `A2AStreamCancellation.makeCurrent(extension?)` returns a disposable scope (`{ dispose() }`) that marks a synchronous stream cancellation. A `SERVER` span named `SendStreamingMessage-end` started inside that scope receives `gen_ai.agent.a2a.operation.name=SendStreamingMessage` and `a2a.stream.cancelled=true`; if `extension` is a known extension name, `gen_ai.agent.a2at.extension.name` is written in lowercase. The processor can also be installed manually on a `TracerProvider`.
