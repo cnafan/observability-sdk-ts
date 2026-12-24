@@ -306,7 +306,7 @@ npm run test:identity</code></pre>
 
 The examples import the package by name, so `npm run build` must run before `npm run typecheck:examples` to produce the `dist` declarations.
 
-`npm test` builds the package and runs the `node:test` suite in `test/*.test.mjs` without an external Collector; the HTTP/protobuf test starts a local loopback HTTP server. `npm run test:identity` is a separate instance-identity smoke script. Tests cover YAML parity, signal validation, streaming parent/child semantics, extension rules, payload/redaction behavior, general logs and exceptions, the `OpenanLogBridge` log bridge, metrics, config/environment handling including PEM/DER CA and client TLS validation, HTTP exporter paths and headers, runtime lifecycle and enable toggles, exporter replacement and failure paths, instance identity, instrumentation scope and provider getters, Java-style diagnostics, propagation wrappers, `TaskTraceContext`, and `A2AStreamCancellation`.
+`npm test` builds the package and runs 71 `node:test` cases in `test/*.test.mjs` without an external Collector; the HTTP/protobuf test starts a local loopback HTTP server. `npm run test:identity` is a separate instance-identity smoke script. Tests cover YAML parity, signal validation, streaming parent/child semantics, extension rules, payload/redaction behavior, general logs and exceptions, metrics, config/environment handling including PEM/DER CA and client TLS validation, HTTP exporter paths and headers, runtime lifecycle and enable toggles, exporter replacement and failure paths, instance identity, instrumentation scope and provider getters, Java-style diagnostics, propagation wrappers, `TaskTraceContext`, and `A2AStreamCancellation`.
 
 ## License
 
