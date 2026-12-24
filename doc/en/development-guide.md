@@ -19,7 +19,7 @@ npm run check:signals</code></pre>
 
 The package uses strict TypeScript, NodeNext module resolution, and declaration output. The build copies the YAML signal catalog beside the compiled modules so installed packages can load it from `dist/config`.
 
-`npm test` builds the package and runs the Node built-in test runner (`node:test`) over `test/*.test.mjs`. The full suite contains 85 tests. Tests use in-memory OpenTelemetry exporters/readers and do not require an external Collector; the HTTP/protobuf exporter test starts a local loopback HTTP server on an ephemeral port and verifies POST paths, content type, and custom headers. `npm run test:identity` is a separate instance-identity smoke script and is not part of `npm test`.
+`npm test` builds the package and runs the Node built-in test runner (`node:test`) over `test/*.test.mjs`. Tests use in-memory OpenTelemetry exporters/readers and do not require an external Collector; the HTTP/protobuf exporter test starts a local loopback HTTP server on an ephemeral port and verifies POST paths, content type, and custom headers. `npm run test:identity` is a separate instance-identity smoke script and is not part of `npm test`.
 
 `npm run check:docs` scans local Markdown links without following symlinks. `npm run check:signals` compares the three bundled YAML files byte-for-byte with a Java checkout; it defaults to the sibling `../observability-sdk-java` and also accepts a path argument or `JAVA_SDK_ROOT`. `.github/workflows/ci.yml` runs these checks, type checks, builds, core and adapter tests on Node 22 and 24, and the adapter consumer smoke test on Node 24.
 
@@ -95,4 +95,4 @@ This repository is the TypeScript port of the Java core module. Java's `observab
 - Add the 2026 Huawei Apache-2.0 copyright header to new source, test, example, and script files; do not add it to YAML, Markdown, or JSON files.
 - Submit pull requests from a personal fork; do not push commits directly to the upstream repository.
 - Write pull request titles and descriptions in English and include the verification performed.
-- For documentation-only changes, run `git diff --check` and check Markdown links. State whether code tests were run on a merged checkout or could not run because the documentation-only branch does not contain the test suite.
+- For documentation-only changes, run `git diff --check`, check Markdown links, and run the tests and typechecks as well: documentation-only branches are based on `main` and include the test suite. If the environment prevents running them, state which commands could not run and why.

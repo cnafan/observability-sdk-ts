@@ -306,7 +306,7 @@ npm run check:signals</code></pre>
 
 示例按包名导入，因此必须先运行 `npm run build` 生成 `dist` 声明文件，再运行 `npm run typecheck:examples`。
 
-`npm test` 会构建包并运行 `test/*.test.mjs` 中的 85 个 `node:test` 用例，不依赖外部 Collector；HTTP/protobuf 测试会启动本地回环 HTTP 服务。`npm run test:identity` 是独立的实例标识冒烟脚本。测试覆盖 YAML 一致性、信号校验、流式父子语义、扩展规则、载荷/脱敏行为、通用日志与异常、`OpenanLogBridge` 日志桥接、指标、配置/环境变量（含 PEM/DER CA 与客户端 TLS 校验）、HTTP Exporter 路径与 Header、运行时生命周期与启停开关、Exporter 替换与失败路径、实例标识、Instrumentation Scope 与 Provider getter、Java 风格诊断、传播包装器、`TaskTraceContext` 与 `A2AStreamCancellation`。
+`npm test` 会构建包并运行 `test/*.test.mjs` 中的 `node:test` 测试套件，不依赖外部 Collector；HTTP/protobuf 测试会启动本地回环 HTTP 服务。`npm run test:identity` 是独立的实例标识冒烟脚本。测试覆盖 YAML 一致性、信号校验、流式父子语义、扩展规则、载荷/脱敏行为、通用日志与异常、`OpenanLogBridge` 日志桥接、指标、配置/环境变量（含 PEM/DER CA 与客户端 TLS 校验）、HTTP Exporter 路径与 Header、运行时生命周期与启停开关、Exporter 替换与失败路径、实例标识、Instrumentation Scope 与 Provider getter、Java 风格诊断、传播包装器、`TaskTraceContext` 与 `A2AStreamCancellation`。
 
 `npm run check:docs` 校验本地 Markdown 链接。`npm run check:signals` 将三份随包 YAML 与 Java 检出逐字节比较（默认使用同级目录 `../observability-sdk-java`，也可传入其他路径或设置 `JAVA_SDK_ROOT`）。CI 会运行这些检查，并在 Node 22 和 24 上执行类型检查、构建、核心与适配器测试；适配器消费者冒烟测试在 Node 24 上运行。
 
