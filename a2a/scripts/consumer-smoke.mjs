@@ -154,6 +154,35 @@ const TYPE_SMOKE = [
   "void sdk.close();",
 ].join("\n");
 
+function collectPackageCopies(nodeModulesDir, packageName, found = []) {
+  if (!existsSync(nodeModulesDir)) return found;
+  const candidate = join(nodeModulesDir, ...packageName.split("/"));
+  if (existsSync(join(candidate, "package.json"))) found.push(candidate);
+  for (const entry of readdirSync(nodeModulesDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === ".bin") continue;
+    const entryDir = join(nodeModulesDir, entry.name);
+    if (entry.name.startsWith("@")) {
+      for (const scoped of readdirSync(entryDir, { withFileTypes: true })) {
+        if (!scoped.isDirectory()) continue;
+        const nested = join(entryDir, scoped.name, "node_modules");
+        if (existsSync(nested)) collectPackageCopies(nested, packageName, found);
+      }
+    } else {
+      const nested = join(entryDir, "node_modules");
+      if (existsSync(nested)) collectPackageCopies(nested, packageName, found);
+    }
+  }
+  return found;
+}
+
+function assertSinglePackageCopy(consumerDir, packageName) {
+  const copies = collectPackageCopies(join(consumerDir, "node_modules"), packageName);
+  if (copies.length !== 1) {
+    throw new Error(`Expected one installed ${packageName} copy, found ${copies.length}: ${copies.join(", ")}`);
+  }
+  console.log(`single ${packageName} copy: ${copies[0]}`);
+}
+
 function main() {
   const { officialTarball, coreTarball, adapterTarball } = preparePackages();
   const consumerDir = mkdtempSync(join(tmpdir(), "openan-a2a-consumer-"));
@@ -164,6 +193,9 @@ function main() {
     );
     npm(["install", "--no-package-lock", "--no-audit", "--no-fund", officialTarball, coreTarball, adapterTarball], consumerDir);
     npm(["ls", "@a2a-js/sdk", "openan-observability-sdk", "openan-observability-sdk-a2a"], consumerDir);
+    for (const packageName of ["@a2a-js/sdk", "openan-observability-sdk", "openan-observability-sdk-a2a"]) {
+      assertSinglePackageCopy(consumerDir, packageName);
+    }
     writeFileSync(join(consumerDir, "smoke.mjs"), RUNTIME_SMOKE + "\n");
     writeFileSync(join(consumerDir, "smoke.ts"), TYPE_SMOKE + "\n");
     run(process.execPath, ["smoke.mjs"], consumerDir);
