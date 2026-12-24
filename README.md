@@ -210,6 +210,8 @@ bridge.info("workflow started", {
 });
 </code></pre>
 
+A complete runnable example covering both modes, marker filtering, the remote-trace fallback, and timestamp/exception forwarding is in [examples/log_bridge.ts](examples/log_bridge.ts).
+
 ## OTLP configuration
 
 Durations in the TypeScript configuration API are milliseconds. Explicit `SdkConfig` options take precedence over nonblank environment values, which take precedence over defaults; each option is resolved independently. Explicit `headers` replace the environment header set rather than merging with it.
