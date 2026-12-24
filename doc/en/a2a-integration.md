@@ -6,7 +6,7 @@ This guide covers `openan-observability-sdk-a2a`, the optional package in the re
 
 The adapter is an optional package inside this repository, not a separately published npm package. It is not part of the core `openan-observability-sdk` release.
 
-> **Dependency status.** The published `@a2a-js/sdk` 1.3.0 does **not** contain the `@a2a-js/sdk/plugins` entry point or `A2APlugin`. The official repository's `main` branch contains that API at commit `e324a1c57ebedc0eda1d66871883cb9959ed1dc4` (the SDK's `package.json` still reports 1.3.0 there). The adapter targets that API, so it needs an official release that ships the plugins entry point, or the local build described below. The `>=1.3.0 <2` peer range records the intended A2A SDK generation; npm 1.3.0 alone cannot run this adapter.
+> **Dependency status.** The published `@a2a-js/sdk` 1.3.0 does **not** contain the `@a2a-js/sdk/plugins` entry point or `A2APlugin`. The official repository's `main` branch contains that API at commit `e324a1c57ebedc0eda1d66871883cb9959ed1dc4` (the SDK's `package.json` still reports 1.3.0 there). The adapter targets that API, so it needs an official release that ships the plugins entry point, or the internal tarball installation described below. The `>=1.3.0 <2` peer range records the intended A2A SDK generation; npm 1.3.0 alone cannot run this adapter.
 
 ## Compatibility
 
@@ -15,6 +15,37 @@ The adapter is an optional package inside this repository, not a separately publ
 | Node.js | 22.15.0 or later |
 | OpenAN core | `openan-observability-sdk` ^1.0.0 |
 | Official A2A SDK | `@a2a-js/sdk` with `@a2a-js/sdk/plugins`; the adapter targets official commit `e324a1c57ebedc0eda1d66871883cb9959ed1dc4` |
+
+## Install for internal evaluation (before the official release)
+
+The adapter is **not published to npm**. Until an official `@a2a-js/sdk` release includes the `plugins` entry point, internal consumers should install the pinned local tarballs instead of depending on `a2a/` as a workspace package.
+
+After setting up the repository (`npm install` at the root, then `npm --prefix a2a install --no-package-lock`), run once from the repository root:
+
+```sh
+npm --prefix a2a run test:consumer
+```
+
+This builds the pinned official SDK, the core package, and the adapter, installs all three tarballs into a fresh temporary project, and verifies runtime trace propagation and TypeScript types. It leaves these artifacts under `a2a/.cache/`:
+
+- `a2a-js-sdk-e324a1c57ebe.tgz`
+- `consumer-pack/openan-observability-sdk-1.0.0.tgz`
+- `consumer-pack/openan-observability-sdk-a2a-1.0.0.tgz`
+
+Install the three tarballs together in the application:
+
+```sh
+npm install \
+  /path/to/observability-sdk-ts/a2a/.cache/a2a-js-sdk-e324a1c57ebe.tgz \
+  /path/to/observability-sdk-ts/a2a/.cache/consumer-pack/openan-observability-sdk-1.0.0.tgz \
+  /path/to/observability-sdk-ts/a2a/.cache/consumer-pack/openan-observability-sdk-a2a-1.0.0.tgz
+```
+
+Use the same application code shown under [Register the plugin](#register-the-plugin). Keep exactly one `@a2a-js/sdk` copy in the application: the npm 1.3.0 package has no `./plugins` export, and a mixed install can make plugin types and runtime hooks refer to different copies. In a workspace/monorepo, add an override/resolution that maps `@a2a-js/sdk` to the tarball for every package, then verify deduplication with `npm ls @a2a-js/sdk` (or the equivalent for your package manager). Do not wire `prepare:a2a-sdk` into application install scripts; it is only for repository development.
+
+### Release policy
+
+Do not publish this adapter while the required official `@a2a-js/sdk/plugins` API has no released version. After the official release: update the peer and dev dependency to that version, make the pinned-HEAD preparation unnecessary in build/test, verify against the released package, then publish the core and adapter and replace these internal instructions with `npm install @a2a-js/sdk@<version> openan-observability-sdk openan-observability-sdk-a2a`.
 
 ## Build and test locally
 
@@ -54,7 +85,7 @@ npm test
 
 The first run needs `git` and network access. Later runs reuse the installed build or the cached tarball. Nothing is saved to `package.json` or a lockfile, and `a2a/.cache` is ignored by git. Running `npm install --no-package-lock` again can restore the published 1.3.0; the next `build`, `typecheck`, or `test` reinstalls the prepared SDK automatically.
 
-Because the adapter is not published on npm, an application using this source checkout consumes the locally built package (for example as a workspace or local dependency), not an npm package named `openan-observability-sdk-a2a`.
+The `prepare:a2a-sdk` script is only for developing and testing this repository; it is not an application installation method. Before an official release that ships the plugins API, applications should use the three local tarballs described under [Install for internal evaluation](#install-for-internal-evaluation-before-the-official-release). After the official release, install `@a2a-js/sdk@<version>`, `openan-observability-sdk`, and `openan-observability-sdk-a2a` from npm.
 
 ## Register the plugin
 

@@ -6,7 +6,7 @@
 
 适配包是仓库内的可选包，尚未单独发布到 npm，也不属于核心包 `openan-observability-sdk` 的发布内容。
 
-> **依赖现状。** npm 当前发布的 `@a2a-js/sdk` 1.3.0 **尚未包含** `@a2a-js/sdk/plugins` 入口或 `A2APlugin`。官方仓库 `main` 分支的提交 `e324a1c57ebedc0eda1d66871883cb9959ed1dc4` 已包含该 API（该提交的 `package.json` 版本仍为 1.3.0）。适配包以这一 API 为目标，因此需要官方后续发布包含 plugins 入口的版本，或使用下文介绍的本地构建。peer 依赖 `>=1.3.0 <2` 只表示目标 A2A SDK 代际；仅安装 npm 1.3.0 不能运行本适配包。
+> **依赖现状。** npm 当前发布的 `@a2a-js/sdk` 1.3.0 **尚未包含** `@a2a-js/sdk/plugins` 入口或 `A2APlugin`。官方仓库 `main` 分支的提交 `e324a1c57ebedc0eda1d66871883cb9959ed1dc4` 已包含该 API（该提交的 `package.json` 版本仍为 1.3.0）。适配包以这一 API 为目标，因此需要官方后续发布包含 plugins 入口的版本，或使用下文介绍的内部 tarball 安装方式。peer 依赖 `>=1.3.0 <2` 只表示目标 A2A SDK 代际；仅安装 npm 1.3.0 不能运行本适配包。
 
 ## 兼容性
 
@@ -15,6 +15,37 @@
 | Node.js | 22.15.0 或更高版本 |
 | OpenAN 核心 | `openan-observability-sdk` ^1.0.0 |
 | 官方 A2A SDK | 包含 `@a2a-js/sdk/plugins` 的 `@a2a-js/sdk`；适配包以官方提交 `e324a1c57ebedc0eda1d66871883cb9959ed1dc4` 为目标 |
+
+## 内部试用安装（正式发布前）
+
+适配包**不发布到 npm**。在官方发布包含 `plugins` 入口的 `@a2a-js/sdk` 前，内部使用方应安装固定提交构建出的本地 tarball，而不是把 `a2a/` 作为 workspace 包依赖。
+
+在仓库根目录安装依赖（根目录 `npm install`，以及 `npm --prefix a2a install --no-package-lock`）后，执行一次：
+
+```sh
+npm --prefix a2a run test:consumer
+```
+
+该命令会构建固定提交的官方 SDK、核心与适配包，在全新的临时项目中安装这三个 tarball，并验证运行时 trace 传播与 TypeScript 类型。生成的 tarball 位于 `a2a/.cache/`：
+
+- `a2a-js-sdk-e324a1c57ebe.tgz`
+- `consumer-pack/openan-observability-sdk-1.0.0.tgz`
+- `consumer-pack/openan-observability-sdk-a2a-1.0.0.tgz`
+
+在业务应用中一次安装这三个 tarball：
+
+```sh
+npm install \
+  /path/to/observability-sdk-ts/a2a/.cache/a2a-js-sdk-e324a1c57ebe.tgz \
+  /path/to/observability-sdk-ts/a2a/.cache/consumer-pack/openan-observability-sdk-1.0.0.tgz \
+  /path/to/observability-sdk-ts/a2a/.cache/consumer-pack/openan-observability-sdk-a2a-1.0.0.tgz
+```
+
+应用代码与下文[注册插件](#注册插件)相同。业务应用必须只保留一份 `@a2a-js/sdk`：npm 上已发布的 1.3.0 没有 `./plugins` 导出，混装可能让插件类型和运行时钩子引用不同副本。在 workspace/monorepo 中，为所有包配置 overrides/resolutions 将 `@a2a-js/sdk` 指向该 tarball，再用 `npm ls @a2a-js/sdk`（或所用包管理器的等价命令）确认已去重。不要把 `prepare:a2a-sdk` 接入业务应用的安装脚本；它只用于仓库开发。
+
+### 发布策略
+
+在官方尚未发布所需的 `@a2a-js/sdk/plugins` API 前，不要发布本适配包。官方发布后：将 peer 与 dev 依赖更新为该版本，让构建/测试不再需要固定提交的准备脚本，针对已发布包验证后再发布核心与适配包，并把上述内部安装说明替换为从 npm 注册表安装：`npm install @a2a-js/sdk@<版本> openan-observability-sdk openan-observability-sdk-a2a`。
 
 ## 本地构建与测试
 
@@ -54,7 +85,7 @@ npm test
 
 首次运行需要 `git` 与网络访问。后续运行会复用已安装的构建或缓存的 tarball。脚本不会改写 `package.json` 或生成 lockfile，`a2a/.cache` 已被 git 忽略，不会入库。再次执行 `npm install --no-package-lock` 可能把已发布的 1.3.0 覆盖回来；下一次 `build`、`typecheck` 或 `test` 会自动重新安装准备好的 SDK。
 
-由于适配包未发布到 npm，使用本仓库源码的应用应消费本地构建出的包（例如 workspace 或本地依赖），而不是尝试安装名为 `openan-observability-sdk-a2a` 的 npm 包。
+`prepare:a2a-sdk` 脚本只用于本仓库的开发与测试，不是业务应用的安装方式。官方发布包含 plugins API 的版本前，业务应用应使用上文“内部试用安装（正式发布前）”中的三个本地 tarball；官方发布后，再从 npm 安装 `@a2a-js/sdk@<版本>`、`openan-observability-sdk` 与 `openan-observability-sdk-a2a`。
 
 ## 注册插件
 
