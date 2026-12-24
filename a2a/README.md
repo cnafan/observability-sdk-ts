@@ -19,7 +19,55 @@ transports and stream lifecycle stay in `@a2a-js/sdk`, and the core
 > build) that ships `@a2a-js/sdk/plugins`. The peer range `>=1.3.0 <2` records
 > the intended A2A SDK generation; version 1.3.0 alone is not usable.
 
-### Local preparation
+### Internal tarball installation (before the official release)
+
+This package is **not published to npm**. For an internal evaluation before an
+official A2A SDK release ships the plugin API, use the repository's pinned
+build through local tarballs. After installing the repository dependencies
+(`npm install` at the root and `npm --prefix a2a install --no-package-lock`),
+run once from the repository root:
+
+```sh
+npm --prefix a2a run test:consumer
+```
+
+The command builds the pinned official SDK, the core and this adapter, then
+installs all three tarballs into a fresh temporary project and runs runtime
+and TypeScript smoke checks. It leaves the tarballs under `a2a/.cache/`:
+
+- `a2a-js-sdk-e324a1c57ebe.tgz`
+- `consumer-pack/openan-observability-sdk-1.0.0.tgz`
+- `consumer-pack/openan-observability-sdk-a2a-1.0.0.tgz`
+
+Install the three local tarballs together in your application:
+
+```sh
+npm install \
+  /path/to/observability-sdk-ts/a2a/.cache/a2a-js-sdk-e324a1c57ebe.tgz \
+  /path/to/observability-sdk-ts/a2a/.cache/consumer-pack/openan-observability-sdk-1.0.0.tgz \
+  /path/to/observability-sdk-ts/a2a/.cache/consumer-pack/openan-observability-sdk-a2a-1.0.0.tgz
+```
+
+The application code is the same as the registry-installed case below
+(`createA2APlugin` plus the official `Client`/`DefaultRequestHandler`
+`plugins` option). Keep a single `@a2a-js/sdk` copy in the application: the
+official package on npm (1.3.0) does not export `./plugins`, and a mixed
+install can make plugin types and runtime hooks refer to different copies. In
+a workspace, use an override/resolution pointing `@a2a-js/sdk` at the tarball
+for every package, then confirm with `npm ls @a2a-js/sdk` (or the equivalent
+for your package manager) that it is deduped. Do not add `prepare:a2a-sdk` to
+the application's install scripts; it is a repository development helper only.
+
+### Release policy
+
+Do not publish this adapter while the required official
+`@a2a-js/sdk/plugins` API has no released version. After the official release:
+update the peer and dev dependency to that version, make the pinned-HEAD
+preparation unnecessary in build/test, verify against the released package,
+then publish the core and this adapter and replace the internal instructions
+above with registry installation.
+
+### Local development preparation
 
 The dev dependency `openan-observability-sdk: file:..` links this package to the
 repository root, so build the core once before building this package:

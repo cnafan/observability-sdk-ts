@@ -18,7 +18,50 @@ OpenAN 可观测性 SDK 的可选 A2A 适配包：基于官方 `@a2a-js/sdk` 的
 > `@a2a-js/sdk/plugins` 的版本。peerDependencies 写 `>=1.3.0 <2` 表示目标
 > A2A SDK 代际，但单独安装 1.3.0 不能直接使用。
 
-### 本地准备
+### 内部 tarball 安装（正式发布前）
+
+本包**不发布到 npm**。在官方发布带插件 API 的 A2A SDK 前，需要内部试用时，
+可使用仓库固定提交构建出的本地 tarball。在仓库根目录安装依赖
+（根目录 `npm install`，以及 `npm --prefix a2a install --no-package-lock`）后，
+执行一次：
+
+```sh
+npm --prefix a2a run test:consumer
+```
+
+该命令会构建固定提交的官方 SDK、核心与适配包，在全新的临时项目中安装这三个
+tarball，并执行运行时与 TypeScript 冒烟检查。生成的 tarball 位于
+`a2a/.cache/`：
+
+- `a2a-js-sdk-e324a1c57ebe.tgz`
+- `consumer-pack/openan-observability-sdk-1.0.0.tgz`
+- `consumer-pack/openan-observability-sdk-a2a-1.0.0.tgz`
+
+在业务项目中一次安装这三个本地 tarball：
+
+```sh
+npm install \
+  /path/to/observability-sdk-ts/a2a/.cache/a2a-js-sdk-e324a1c57ebe.tgz \
+  /path/to/observability-sdk-ts/a2a/.cache/consumer-pack/openan-observability-sdk-1.0.0.tgz \
+  /path/to/observability-sdk-ts/a2a/.cache/consumer-pack/openan-observability-sdk-a2a-1.0.0.tgz
+```
+
+应用代码与下文正式发布后的用法相同（`createA2APlugin` 加官方
+`Client`/`DefaultRequestHandler` 的 `plugins` 选项）。业务项目必须只保留一份
+`@a2a-js/sdk`：npm 上已发布的 1.3.0 没有 `./plugins` 导出，混装可能让插件类型
+和运行时钩子引用不同副本。workspace 中各包应通过 overrides/resolutions 把
+`@a2a-js/sdk` 指向该 tarball，再用 `npm ls @a2a-js/sdk`（或所用包管理器的等价
+命令）确认已去重。不要把 `prepare:a2a-sdk` 加入业务项目的安装脚本；它只是仓库
+开发辅助脚本。
+
+### 发布策略
+
+在官方尚未发布所需的 `@a2a-js/sdk/plugins` API 前，不要发布本适配包。官方
+发布后：将 peer 与 dev 依赖更新为该版本，让构建/测试不再需要固定提交的准备
+脚本，针对已发布包验证后再发布核心与适配包，并把上文内部安装说明替换为从
+npm 注册表安装的说明。
+
+### 本地开发准备
 
 devDependency `openan-observability-sdk: file:..` 指向仓库根目录，因此请先构建
 核心：`cd .. && npm install && npm run build`（生成
