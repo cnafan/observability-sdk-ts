@@ -34,15 +34,11 @@
  * no private key is written to the repository.
  */
 
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { LogSeverity, ObservabilitySdk, SignalKind } from "../dist/index.js";
 import {
-  CONTAINER_PORTS,
   PROBE_MODES,
   SIGNAL_KINDS,
   SMOKE,
@@ -52,8 +48,19 @@ import {
   parseNdjson,
   summarizeSignals,
 } from "./integration/collector-config.mjs";
+import {
+  allocateHostPorts,
+  checkDocker,
+  containerRunning,
+  findOpenssl,
+  generateCertificates,
+  printContainerLogs,
+  run,
+  skip,
+  sleep,
+  waitForCollector,
+} from "./integration/collector-runtime.mjs";
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const IMAGE = process.env.OPENAN_COLLECTOR_IMAGE ?? "otel/opentelemetry-collector:0.139.0";
 const CONFIG_MOUNT = "/smoke";
 const ARGS = new Set(process.argv.slice(2));
@@ -63,184 +70,6 @@ const METRIC_INTERVAL_MILLIS = 250;
 const FLUSH_TIMEOUT_MILLIS = 5000;
 const READY_TIMEOUT_MILLIS = 30000;
 const OUTPUT_TIMEOUT_MILLIS = 20000;
-
-const sleep = (millis) => new Promise((resolveSleep) => setTimeout(resolveSleep, millis));
-
-function run(command, args, options = {}) {
-  return spawnSync(command, args, { encoding: "utf8", ...options });
-}
-
-function skip(reason) {
-  console.error(`SKIP: ${reason}`);
-  if (STRICT) {
-    console.error("--strict is set, so a missing prerequisite fails the smoke test.");
-    process.exitCode = 1;
-  }
-  return true;
-}
-
-function findOpenssl() {
-  const candidates = [];
-  if (process.env.OPENSSL_BIN) candidates.push(process.env.OPENSSL_BIN);
-  candidates.push("openssl");
-  if (process.platform === "win32") {
-    candidates.push("C:\\Program Files\\Git\\usr\\bin\\openssl.exe");
-  }
-  candidates.push("/usr/bin/openssl", "/usr/local/bin/openssl");
-  for (const candidate of candidates) {
-    if (candidate !== "openssl" && !existsSync(candidate)) continue;
-    const result = run(candidate, ["version"]);
-    if (result.status === 0 && /openssl/i.test(result.stdout ?? "")) return candidate;
-  }
-  return undefined;
-}
-
-function checkDocker() {
-  const version = run("docker", ["version", "--format", "{{.Server.Version}}"]);
-  if (version.status !== 0) {
-    return `Docker is not available (${(version.stderr || version.stdout || "docker version failed").trim()}).`;
-  }
-  const inspect = run("docker", ["image", "inspect", IMAGE]);
-  if (inspect.status !== 0) {
-    console.error(`Image ${IMAGE} is not cached locally; pulling it...`);
-    const pull = run("docker", ["pull", IMAGE], { stdio: "inherit" });
-    if (pull.status !== 0) return `Could not pull ${IMAGE}.`;
-  }
-  return undefined;
-}
-
-function openssl(opensslBin, args, cwd) {
-  const result = run(opensslBin, args, { cwd });
-  if (result.status !== 0) {
-    throw new Error(`openssl ${args[0]} failed: ${(result.stderr || result.stdout || "").trim()}`);
-  }
-}
-
-/**
- * Generates a throwaway CA, a server certificate for localhost/127.0.0.1, and
- * a client certificate for mTLS. Keys stay in the temporary directory.
- */
-function generateCertificates(opensslBin, certsDir) {
-  mkdirSync(certsDir, { recursive: true });
-  openssl(
-    opensslBin,
-    [
-      "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "2",
-      "-keyout", "ca-key.pem", "-out", "ca-cert.pem",
-      "-subj", "/CN=OpenAN Collector Smoke CA",
-      "-addext", "basicConstraints=critical,CA:TRUE",
-      "-addext", "keyUsage=critical,keyCertSign,cRLSign",
-    ],
-    certsDir,
-  );
-  writeFileSync(
-    join(certsDir, "server-ext.cnf"),
-    ["basicConstraints=CA:FALSE", "keyUsage=digitalSignature,keyEncipherment", "extendedKeyUsage=serverAuth", "subjectAltName=DNS:localhost,IP:127.0.0.1", ""].join("\n"),
-  );
-  openssl(
-    opensslBin,
-    ["req", "-newkey", "rsa:2048", "-nodes", "-sha256", "-keyout", "server-key.pem", "-out", "server.csr", "-subj", "/CN=localhost"],
-    certsDir,
-  );
-  openssl(
-    opensslBin,
-    [
-      "x509", "-req", "-in", "server.csr", "-CA", "ca-cert.pem", "-CAkey", "ca-key.pem", "-CAcreateserial",
-      "-out", "server-cert.pem", "-days", "2", "-sha256", "-extfile", "server-ext.cnf",
-    ],
-    certsDir,
-  );
-  writeFileSync(
-    join(certsDir, "client-ext.cnf"),
-    ["basicConstraints=CA:FALSE", "keyUsage=digitalSignature", "extendedKeyUsage=clientAuth", ""].join("\n"),
-  );
-  openssl(
-    opensslBin,
-    ["req", "-newkey", "rsa:2048", "-nodes", "-sha256", "-keyout", "client-key.pem", "-out", "client.csr", "-subj", "/CN=openan-collector-smoke-client"],
-    certsDir,
-  );
-  openssl(
-    opensslBin,
-    [
-      "x509", "-req", "-in", "client.csr", "-CA", "ca-cert.pem", "-CAkey", "ca-key.pem", "-CAcreateserial",
-      "-out", "client-cert.pem", "-days", "2", "-sha256", "-extfile", "client-ext.cnf",
-    ],
-    certsDir,
-  );
-  return {
-    ca: join(certsDir, "ca-cert.pem"),
-    clientCertificate: join(certsDir, "client-cert.pem"),
-    clientPrivateKey: join(certsDir, "client-key.pem"),
-  };
-}
-
-function freePort() {
-  return new Promise((resolvePort, reject) => {
-    const probe = createServer();
-    probe.unref();
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
-      const address = probe.address();
-      probe.close(() => resolvePort(address.port));
-    });
-  });
-}
-
-async function allocateHostPorts() {
-  const ports = {};
-  for (const profile of ["plain", "tls", "mtls"]) {
-    ports[profile] = {};
-    for (const key of ["grpc", "http"]) ports[profile][key] = await freePort();
-  }
-  return ports;
-}
-
-function canConnect(port) {
-  return new Promise((resolveConnect) => {
-    const socket = createConnection({ port, host: "127.0.0.1" });
-    let settled = false;
-    const finish = (value) => {
-      if (settled) return;
-      settled = true;
-      socket.destroy();
-      resolveConnect(value);
-    };
-    socket.setTimeout(500, () => finish(false));
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
-  });
-}
-
-function containerRunning(name) {
-  const result = run("docker", ["inspect", "--format", "{{.State.Running}}", name]);
-  return result.status === 0 && result.stdout.trim() === "true";
-}
-
-function printContainerLogs(name) {
-  const logs = run("docker", ["logs", "--tail", "60", name]);
-  const text = `${logs.stdout ?? ""}${logs.stderr ?? ""}`.trim();
-  if (text !== "") console.error(`--- docker logs (${name}) ---\n${text}\n--- end docker logs ---`);
-}
-
-async function waitForCollector(name, hostPorts, timeoutMillis) {
-  const deadline = Date.now() + timeoutMillis;
-  const ports = [];
-  for (const profile of ["plain", "tls", "mtls"]) {
-    for (const key of ["grpc", "http"]) ports.push(hostPorts[profile][key]);
-  }
-  while (Date.now() < deadline) {
-    const states = await Promise.all(ports.map((port) => canConnect(port)));
-    if (states.every(Boolean)) return;
-    if (!containerRunning(name)) {
-      printContainerLogs(name);
-      throw new Error("Collector container exited before its receivers became reachable.");
-    }
-    await sleep(250);
-  }
-  printContainerLogs(name);
-  throw new Error(`Collector receivers were not reachable within ${timeoutMillis} ms.`);
-}
-
 async function runProbe(mode, tlsMaterial) {
   const workflowId = `${SMOKE.workflowIdPrefix}${mode.name}`;
   const traceAttributes = {
@@ -354,14 +183,14 @@ async function main() {
     console.log("Usage: npm run test:collector [-- --keep] [-- --strict]");
     return;
   }
-  const dockerProblem = checkDocker();
+  const dockerProblem = checkDocker(IMAGE);
   if (dockerProblem !== undefined) {
-    skip(dockerProblem);
+    skip(dockerProblem, STRICT);
     return;
   }
   const opensslBin = findOpenssl();
   if (opensslBin === undefined) {
-    skip("OpenSSL was not found. Put `openssl` on PATH, set OPENSSL_BIN, or install Git for Windows.");
+    skip("OpenSSL was not found. Put `openssl` on PATH, set OPENSSL_BIN, or install Git for Windows.", STRICT);
     return;
   }
   console.log(`Collector image: ${IMAGE}`);
@@ -375,12 +204,12 @@ async function main() {
   let failed = false;
   try {
     mkdirSync(outDir, { recursive: true });
-    generateCertificates(opensslBin, certsDir);
+    const tlsMaterial = generateCertificates(opensslBin, certsDir);
     writeFileSync(
       join(tempDir, "config.yaml"),
       buildCollectorConfig({ certsDir: `${CONFIG_MOUNT}/certs`, outDir: `${CONFIG_MOUNT}/out` }),
     );
-    const hostPorts = await allocateHostPorts();
+    const hostPorts = await allocateHostPorts(["plain", "tls", "mtls"]);
     const args = dockerRunArgs({ image: IMAGE, name: containerName, tempDir, hostPorts });
     const started = run("docker", args);
     if (started.status !== 0) {
@@ -391,11 +220,6 @@ async function main() {
     await waitForCollector(containerName, hostPorts, READY_TIMEOUT_MILLIS);
     console.log("All six receivers are reachable.");
 
-    const tlsMaterial = {
-      ca: join(certsDir, "ca-cert.pem"),
-      clientCertificate: join(certsDir, "client-cert.pem"),
-      clientPrivateKey: join(certsDir, "client-key.pem"),
-    };
     const matrix = buildProbeMatrix(hostPorts);
     const results = [];
     for (const mode of matrix) {
