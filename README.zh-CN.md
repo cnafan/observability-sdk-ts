@@ -23,7 +23,7 @@ OpenAN TypeScript 可观测性 SDK 用于记录 A2A/A2A-T、Workflow 和 Agent �
 - [src/config](src/config) 下的三个 YAML 文件与 Java v1.0.0 中文资源逐字节一致（`a2at.yaml`、`agent.yaml`、`workflow.yaml`，版本 `1.0.0`）。
 - 属性校验与转换、脱敏、A2A 载荷策略、诊断 reason、Metric 维度、配置解析、实例标识、运行时生命周期、Histogram View 与 Exporter 替换均对齐 Java 核心行为。
 - SDK 创建的 Trace、Metric 与 Log 使用与 Java 一致的 `a2at.observability` Instrumentation Scope 名称。
-- Java 的 `observability-sdk-log4j2` Appender 与 Java 专用 A2A 适配模块（`observability-sdk-a2a-java`）**不移植**到核心。仓库内可选包 `openan-observability-sdk-a2a`（见 [A2A 集成指南](doc/zh/A2A集成指南.md)）通过官方 A2A JavaScript SDK 的 `A2APlugin` 钩子进行观测，核心不依赖 A2A。核心中面向其他外部 OpenTelemetry/A2A 实现的可移植能力通过 `enrichA2ASpan`、`borrowA2ASpan`、`A2AStreamCancellation` 与低层 Provider getter 提供。
+- **不移植** Java 专用适配模块（`observability-sdk-a2a-java` 和 `observability-sdk-log4j2`）到核心。仓库内可选包 `openan-observability-sdk-a2a`（见 [A2A 集成指南](doc/zh/A2A集成指南.md)）包装已发布的 `@a2a-js/sdk` 1.3.x `Transport` 与 `A2ARequestHandler` 接口，核心不依赖 A2A。核心中面向其他外部 OpenTelemetry/A2A 实现的可移植能力通过 `enrichA2ASpan`、`borrowA2ASpan`、`A2AStreamCancellation` 与低层 Provider getter 提供。
 - 行为对齐不等于源码级复刻。TypeScript 使用 Promise 生命周期、普通配置对象与基于回调的上下文作用域；当前 OpenTelemetry JS Metrics SDK 不导出 exemplars。移植 Java 代码前，请先阅读 [Java 到 TypeScript 的 API 映射](doc/zh/API参考.md) 及其中列出的已知限制。
 
 ## 信号范围
@@ -142,7 +142,7 @@ await sdk.close();</code></pre>
 
 示例见 [examples/low_level_a2a.ts](examples/low_level_a2a.ts)。
 
-仓库内可选包 `openan-observability-sdk-a2a`（位于 `a2a/`）通过 `A2APlugin` 钩子记录官方 A2A JavaScript SDK 的调用，核心包不变。该包尚未单独发布到 npm，且需要包含 plugins 入口的 `@a2a-js/sdk` 构建；已发布的 1.3.0 不提供 `A2APlugin`。固定官方提交的本地准备、客户端与服务端注册及记录内容见 [A2A 集成指南](doc/zh/A2A集成指南.md)。
+仓库内可选包 `openan-observability-sdk-a2a`（位于 `a2a/`）包装官方 `@a2a-js/sdk` 1.3.x `Transport` 与 `A2ARequestHandler` 实例，核心包不变。客户端使用 `observeA2ATransport`（`ClientFactory` 使用 `observeA2ATransportFactory`），服务端使用 `observeA2ARequestHandler`；不需要 plugins 入口或未发布的 SDK 构建。安装、接线与记录内容见 [A2A 集成指南](doc/zh/A2A集成指南.md)。
 
 ## Trace 上下文传播
 
@@ -277,15 +277,11 @@ YAML 目录在运行时从包的 `config` 目录加载。信号定义带版本�
 npm run build
 npm run typecheck:examples
 npm test
-npm run test:identity
-npm run check:docs
-npm run check:signals</code></pre>
+npm run test:identity</code></pre>
 
 示例按包名导入，因此必须先运行 `npm run build` 生成 `dist` 声明文件，再运行 `npm run typecheck:examples`。
 
 `npm test` 会构建包并运行 `test/*.test.mjs` 中的 71 个 `node:test` 用例，不依赖外部 Collector；HTTP/protobuf 测试会启动本地回环 HTTP 服务。`npm run test:identity` 是独立的实例标识冒烟脚本。测试覆盖 YAML 一致性、信号校验、流式父子语义、扩展规则、载荷/脱敏行为、通用日志与异常、指标、配置/环境变量（含 PEM/DER CA 与客户端 TLS 校验）、HTTP Exporter 路径与 Header、运行时生命周期与启停开关、Exporter 替换与失败路径、实例标识、Instrumentation Scope 与 Provider getter、Java 风格诊断、传播包装器、`TaskTraceContext` 与 `A2AStreamCancellation`。
-
-`npm run check:docs` 校验本地 Markdown 链接。`npm run check:signals` 将三份随包 YAML 与 Java 检出逐字节比较（默认使用同级目录 `../observability-sdk-java`，也可传入其他路径或设置 `JAVA_SDK_ROOT`）。CI 会运行这些检查，并在 Node 22 和 24 上执行类型检查、构建、核心与适配器测试；适配器消费者冒烟测试在 Node 24 上运行。
 
 ## 许可证
 
