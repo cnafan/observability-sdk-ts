@@ -19,6 +19,8 @@ The package uses strict TypeScript, NodeNext module resolution, and declaration 
 
 `npm test` builds the package and runs the Node built-in test runner (`node:test`) over `test/*.test.mjs`. Tests use in-memory OpenTelemetry exporters/readers and do not require an external Collector; the HTTP/protobuf exporter test starts a local loopback HTTP server on an ephemeral port and verifies POST paths, content type, and custom headers. `npm run test:identity` is a separate instance-identity smoke script and is not part of `npm test`.
 
+The logging bridge examples in [examples/pino_log_bridge.ts](../../examples/pino_log_bridge.ts) and [examples/winston_log_bridge.ts](../../examples/winston_log_bridge.ts) use optional dev dependencies (`pino`, `winston`, and `winston-transport`) that are not required by the SDK. Run `npm run typecheck:examples` after building, then execute either example with an OTLP endpoint configured through the environment.
+
 Tests cover YAML parity, definitions, validation, streaming parent/child semantics, extension rules, payload/redaction behavior, general logs and exceptions, metrics, config/environment handling (including PEM and DER CA validation and client certificate/private key checks), HTTP exporter paths and headers, runtime lifecycle and enable toggles, exporter replacement and its failure paths, instance identity, instrumentation scope and provider getters, Java-style diagnostic formatting and raw endpoint authority, propagation wrappers, `TaskTraceContext`, and `A2AStreamCancellation`.
 
 ## Signal definitions

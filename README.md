@@ -212,6 +212,8 @@ bridge.info("workflow started", {
 
 A complete runnable example covering both modes, marker filtering, the remote-trace fallback, and timestamp/exception forwarding is in [examples/log_bridge.ts](examples/log_bridge.ts).
 
+Framework recipes are in [examples/pino_log_bridge.ts](examples/pino_log_bridge.ts) and [examples/winston_log_bridge.ts](examples/winston_log_bridge.ts) (both loggers are optional development dependencies of this repository). The pino example adapts a destination stream and the winston example adapts a transport; both map framework fields to log attributes, forward timestamps and exceptions only in general mode, and use markers to keep non-opted-in records out of OpenAN.
+
 ## OTLP configuration
 
 Durations in the TypeScript configuration API are milliseconds. Explicit `SdkConfig` options take precedence over nonblank environment values, which take precedence over defaults; each option is resolved independently. Explicit `headers` replace the environment header set rather than merging with it.

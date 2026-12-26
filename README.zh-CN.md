@@ -212,6 +212,8 @@ bridge.info("workflow started", {
 
 完整可运行的示例见 [examples/log_bridge.ts](examples/log_bridge.ts)，覆盖结构化与通用两种模式、marker 过滤、远程 Trace 回退以及时间戳/异常转发。
 
+框架接入示例见 [examples/pino_log_bridge.ts](examples/pino_log_bridge.ts) 与 [examples/winston_log_bridge.ts](examples/winston_log_bridge.ts)（两种日志框架都是本仓库的可选开发依赖）：前者适配 pino 的目标流，后者适配 winston Transport；两者都会把框架字段映射为日志属性，仅在通用模式下转发时间戳与异常，并使用 marker 避免未 opt-in 的记录进入 OpenAN。
+
 ## OTLP 配置
 
 TypeScript 配置 API 中的时长单位为毫秒。显式 `SdkConfig` 选项优先于非空环境变量值，环境变量值优先于默认值；每个配置项独立解析。显式 `headers` 会整体替换环境变量 Header 集合，而不是与其合并。
