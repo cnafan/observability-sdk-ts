@@ -164,21 +164,36 @@ test("zero timeouts are allowed while negative or invalid values are rejected", 
   assert.equal(new SdkConfig({}).diagnosticSummary({ OTEL_EXPORTER_OTLP_TIMEOUT: "0" }).exportTimeout, "PT0S");
   assert.equal(new SdkConfig({}).resolve({ OTEL_EXPORTER_OTLP_TIMEOUT: "0" }).exportTimeoutMillis, 0);
 
-  assert.throws(() => new SdkConfig({ metricIntervalMillis: 0 }).resolve({}), /Invalid OTEL_METRIC_EXPORT_INTERVAL/);
-  assert.throws(() => new SdkConfig({ metricIntervalMillis: -1 }).resolve({}), /Invalid OTEL_METRIC_EXPORT_INTERVAL/);
-  assert.throws(() => new SdkConfig({ metricIntervalMillis: 1.5 }).resolve({}), /Invalid OTEL_METRIC_EXPORT_INTERVAL/);
+  const intervalOption = 'Invalid metricIntervalMillis (option "metricIntervalMillis"): ' +
+    "expected a positive integer number of milliseconds";
+  assert.throws(() => new SdkConfig({ metricIntervalMillis: 0 }).resolve({}), { message: `${intervalOption}, got 0` });
+  assert.throws(() => new SdkConfig({ metricIntervalMillis: -1 }).resolve({}), { message: `${intervalOption}, got -1` });
+  assert.throws(() => new SdkConfig({ metricIntervalMillis: 1.5 }).resolve({}), { message: `${intervalOption}, got 1.5` });
+  assert.throws(() => new SdkConfig({ metricIntervalMillis: "1000" }).resolve({}), { message: `${intervalOption}, got "1000"` });
   assert.throws(() => new SdkConfig({}).resolve({ OTEL_METRIC_EXPORT_INTERVAL: "0" }), /Invalid OTEL_METRIC_EXPORT_INTERVAL/);
   assert.throws(() => new SdkConfig({}).resolve({ OTEL_METRIC_EXPORT_INTERVAL: "-100" }), /Invalid OTEL_METRIC_EXPORT_INTERVAL/);
   assert.throws(() => new SdkConfig({}).resolve({ OTEL_METRIC_EXPORT_INTERVAL: "not-a-number" }), /Invalid OTEL_METRIC_EXPORT_INTERVAL/);
   assert.throws(() => new SdkConfig({}).resolve({ OTEL_METRIC_EXPORT_INTERVAL: " 1000 " }), /Invalid OTEL_METRIC_EXPORT_INTERVAL/);
-  assert.throws(() => new SdkConfig({ exportTimeoutMillis: -1 }).resolve({}), /Invalid OTLP export timeout/);
-  assert.throws(() => new SdkConfig({}).resolve({ OTEL_EXPORTER_OTLP_TIMEOUT: "-1" }), /Invalid OTLP export timeout/);
-  assert.throws(() => new SdkConfig({}).resolve({ OTEL_EXPORTER_OTLP_TIMEOUT: "not-a-number" }), /Invalid OTLP export timeout/);
-  assert.throws(() => new SdkConfig({}).resolve({ OTEL_EXPORTER_OTLP_TIMEOUT: " 1000 " }), /Invalid OTLP export timeout/);
-  assert.throws(() => new SdkConfig({ spanBatch: { scheduleDelayMillis: -1 } }).resolve({}), /non-negative/);
-  assert.throws(() => new SdkConfig({ spanBatch: { exportTimeoutMillis: -1 } }).resolve({}), /non-negative/);
-  assert.throws(() => new SdkConfig({ spanBatch: { maxQueueSize: 10, maxExportBatchSize: 11 } }).resolve({}), /maxExportBatchSize/);
-  assert.throws(() => new SdkConfig({ spanBatch: { maxQueueSize: 0 } }).resolve({}), /maxQueueSize/);
+  const timeoutOption = 'Invalid exportTimeoutMillis (option "exportTimeoutMillis"): ' +
+    "expected a non-negative integer number of milliseconds";
+  assert.throws(() => new SdkConfig({ exportTimeoutMillis: -1 }).resolve({}), { message: `${timeoutOption}, got -1` });
+  assert.throws(() => new SdkConfig({}).resolve({ OTEL_EXPORTER_OTLP_TIMEOUT: "-1" }), /Invalid OTEL_EXPORTER_OTLP_TIMEOUT/);
+  assert.throws(() => new SdkConfig({}).resolve({ OTEL_EXPORTER_OTLP_TIMEOUT: "not-a-number" }), /Invalid OTEL_EXPORTER_OTLP_TIMEOUT/);
+  assert.throws(() => new SdkConfig({}).resolve({ OTEL_EXPORTER_OTLP_TIMEOUT: " 1000 " }), /Invalid OTEL_EXPORTER_OTLP_TIMEOUT/);
+  assert.throws(() => new SdkConfig({ spanBatch: { scheduleDelayMillis: -1 } }).resolve({}), {
+    message: 'Invalid spanBatch.scheduleDelayMillis (option "spanBatch.scheduleDelayMillis"): ' +
+      "expected a non-negative integer number of milliseconds, got -1",
+  });
+  assert.throws(() => new SdkConfig({ spanBatch: { exportTimeoutMillis: -1 } }).resolve({}), /Invalid spanBatch\.exportTimeoutMillis .*non-negative/);
+  assert.throws(() => new SdkConfig({ logBatch: { maxExportBatchSize: 1.5 } }).resolve({}), {
+    message: 'Invalid logBatch.maxExportBatchSize (option "logBatch.maxExportBatchSize"): ' +
+      "expected a positive integer no larger than maxQueueSize (2048), got 1.5",
+  });
+  assert.throws(() => new SdkConfig({ spanBatch: { maxQueueSize: 10, maxExportBatchSize: 11 } }).resolve({}),
+    /Invalid spanBatch\.maxExportBatchSize .*maxQueueSize \(10\), got 11/);
+  assert.throws(() => new SdkConfig({ spanBatch: { maxQueueSize: 0 } }).resolve({}),
+    /Invalid spanBatch\.maxQueueSize .*expected a positive integer, got 0/);
+  assert.throws(() => new SdkConfig({ spanBatch: "fast" }).resolve({}), /Invalid spanBatch \(option "spanBatch"\): expected an object/);
 });
 
 test("diagnostic durations follow Java Duration.toString formatting", () => {
@@ -226,27 +241,52 @@ test("diagnostic endpointOrigin keeps Java raw authority casing and explicit por
 
 test("configuration errors are sanitized and name the setting", () => {
   assert.throws(() => new SdkConfig({}).resolve({ OTEL_EXPORTER_OTLP_PROTOCOL: "http/json" }), {
-    message: "Invalid OTEL_EXPORTER_OTLP_PROTOCOL",
+    message: 'Invalid OTLP protocol (OTEL_EXPORTER_OTLP_PROTOCOL): expected "grpc" or "http/protobuf", got "http/json"',
   });
   assert.throws(() => new SdkConfig({ protocol: "http" }).resolve({}), {
-    message: "Invalid OTEL_EXPORTER_OTLP_PROTOCOL",
+    message: 'Invalid OTLP protocol (option "protocol"): expected "grpc" or "http/protobuf", got "http"',
   });
-  for (const endpoint of ["ftp://localhost:4317", "http:///path", "http://localhost:4317?x=1", "http://localhost:4317#frag",
-    "http://user:pass@127.0.0.1:4317", "ht!tp://invalid"]) {
-    assert.throws(() => new SdkConfig({ endpoint }).resolve({}), {
-      message: "Invalid OTEL_EXPORTER_OTLP_ENDPOINT",
+  const endpointOption = 'Invalid OTLP endpoint (option "endpoint")';
+  for (const [endpoint, detail] of [
+    ["ftp://localhost:4317", "it must be an absolute http:// or https:// URL"],
+    ["http:///path", "it must be an absolute http:// or https:// URL"],
+    ["ht!tp://invalid", "it must be an absolute http:// or https:// URL"],
+    ["http://localhost:4317?x=1", "query strings and fragments are not supported"],
+    ["http://localhost:4317#frag", "query strings and fragments are not supported"],
+    ["http://user:pass@127.0.0.1:4317", "user information is not allowed; pass credentials through headers"],
+    ["relative/path", "it must be an absolute http:// or https:// URL"],
+  ]) {
+    assert.throws(() => new SdkConfig({ endpoint }).resolve({}), (error) => {
+      assert.equal(error.message, `${endpointOption}: ${detail}`);
+      // The endpoint may carry a secret path or credentials and is never echoed.
+      assert.equal(error.message.includes("localhost:4317"), false);
+      assert.equal(error.message.includes("user:pass"), false);
+      return true;
     }, endpoint);
   }
-  assert.throws(() => new SdkConfig({ serviceName: "   " }).resolve({}), { message: "serviceName is empty" });
+  assert.throws(() => new SdkConfig({}).resolve({ OTEL_EXPORTER_OTLP_ENDPOINT: "ftp://localhost:4317" }), {
+    message: "Invalid OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT): it must be an absolute http:// or https:// URL",
+  });
+  assert.throws(() => new SdkConfig({ serviceName: "   " }).resolve({}), {
+    message: 'Invalid service name (option "serviceName"): expected a non-empty string',
+  });
   assert.throws(() => new SdkConfig({ histogramAggregation: "unknown" }).resolve({}), {
-    message: "Invalid OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION",
+    message: 'Invalid OTLP histogram aggregation (option "histogramAggregation"): ' +
+      'expected "explicit_bucket_histogram" or "base2_exponential_bucket_histogram", got "unknown"',
   });
   assert.throws(() => new SdkConfig({}).resolve({ OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION: "unknown" }), {
-    message: "Invalid OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION",
+    message: "Invalid OTLP histogram aggregation (OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION): " +
+      'expected "explicit_bucket_histogram" or "base2_exponential_bucket_histogram", got "unknown"',
   });
-  assert.throws(() => new SdkConfig({ enabled: "true" }).resolve({}), /enabled must be a boolean/);
-  assert.throws(() => new SdkConfig({ captureA2aPayloads: "true" }).resolve({}), /captureA2aPayloads must be a boolean/);
-  assert.throws(() => new SdkConfig({ redactSensitiveData: 1 }).resolve({}), /redactSensitiveData must be a boolean/);
+  assert.throws(() => new SdkConfig({ enabled: "true" }).resolve({}), {
+    message: 'Invalid enabled (option "enabled"): expected a boolean, got "true"',
+  });
+  assert.throws(() => new SdkConfig({ captureA2aPayloads: "true" }).resolve({}), {
+    message: 'Invalid captureA2aPayloads (option "captureA2aPayloads"): expected a boolean, got "true"',
+  });
+  assert.throws(() => new SdkConfig({ redactSensitiveData: 1 }).resolve({}), {
+    message: 'Invalid redactSensitiveData (option "redactSensitiveData"): expected a boolean, got 1',
+  });
 });
 
 test("header validation rejects invalid names, values, and duplicates without leaking values", () => {
@@ -273,8 +313,16 @@ test("header validation rejects invalid names, values, and duplicates without le
     { "X-Test": "first", "x-test": "second" },
     { "X-Test": null },
   ]) {
-    assert.throws(() => new SdkConfig({ headers }).resolve({}), { message: "Invalid OTLP request headers" });
+    assert.throws(() => new SdkConfig({ headers }).resolve({}), {
+      message: 'Invalid OTLP headers (option "headers"): expected an object mapping HTTP header names to string ' +
+        "values; names are case-insensitive and must be unique, values must not contain line breaks",
+    });
   }
+  assert.throws(() => new SdkConfig({ headers: "x-token=secret" }).resolve({}), (error) => {
+    assert.match(error.message, /^Invalid OTLP headers \(option "headers"\)/);
+    assert.equal(error.message.includes("secret"), false);
+    return true;
+  });
   const valid = new SdkConfig({ headers: { "X-Test": "value\ttab", "1st-header": "value" } }).resolve({});
   assert.deepEqual(valid.headers, { "x-test": "value\ttab", "1st-header": "value" });
   assert.deepEqual(new SdkConfig({}).resolve({ OTEL_EXPORTER_OTLP_HEADERS: "" }).headers, {});
@@ -285,28 +333,32 @@ test("TLS configuration requires HTTPS and paired client credentials", () => {
   assert.throws(() => new SdkConfig({
     endpoint: "http://localhost:4318",
     trustedCertificate: "missing-ca.pem",
-  }).resolve({}), /OTEL_EXPORTER_OTLP_CERTIFICATE requires an https endpoint/);
+  }).resolve({}),
+  /Invalid OTLP trusted certificate \(option "trustedCertificate"\): a trusted certificate requires an https endpoint/);
   assert.throws(() => new SdkConfig({
     endpoint: "http://localhost:4318",
     clientCertificate: "client.pem",
     clientPrivateKey: "key.pem",
-  }).resolve({}), /Client TLS requires an https endpoint/);
+  }).resolve({}),
+  /Invalid OTLP client TLS configuration \(option "clientCertificate"\): client certificates require an https endpoint/);
   assert.throws(() => new SdkConfig({
     endpoint: "https://localhost:4318",
     clientCertificate: "client.pem",
-  }).resolve({}), /Client certificate and private key must be configured together/);
+  }).resolve({}),
+  /Invalid OTLP client TLS configuration: client certificate and private key must be configured together/);
   assert.throws(() => new SdkConfig({
     endpoint: "https://localhost:4318",
     trustedCertificate: "missing-private-location-ca.pem",
   }).resolve({}), (error) => {
-    assert.equal(error.message, "Invalid OTEL_EXPORTER_OTLP_CERTIFICATE");
+    assert.equal(error.message,
+      'Invalid OTLP trusted certificate (option "trustedCertificate"): cannot read the configured file');
     assert.equal(error.message.includes("missing-private-location-ca.pem"), false);
     return true;
   });
   assert.throws(() => new SdkConfig({}).resolve({
     OTEL_EXPORTER_OTLP_ENDPOINT: "http://localhost:4317",
     OTEL_EXPORTER_OTLP_CERTIFICATE: "some-cert.pem",
-  }), /requires an https endpoint/);
+  }), /Invalid OTLP trusted certificate \(OTEL_EXPORTER_OTLP_CERTIFICATE\): a trusted certificate requires an https endpoint/);
 });
 
 test("service.instance.id resolution follows Java environment parsing", () => {
@@ -361,7 +413,7 @@ test("trusted CA accepts PEM bundles and DER X.509 input and rejects invalid cer
     const der = new SdkConfig({ endpoint: "https://localhost:4318", trustedCertificate: derPath }).resolve({});
     assert.ok(der.trustedCertificateData?.includes(Buffer.from("-----BEGIN CERTIFICATE-----")));
     assert.throws(() => new SdkConfig({ endpoint: "https://localhost:4318", trustedCertificate: badPath }).resolve({}), {
-      message: "Invalid OTEL_EXPORTER_OTLP_CERTIFICATE",
+      message: 'Invalid OTLP trusted certificate (option "trustedCertificate"): expected a PEM or DER X.509 certificate',
     });
   } finally {
     rmSync(directory, { recursive: true, force: true });
