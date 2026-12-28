@@ -193,11 +193,17 @@ npm run typecheck
 npm run build
 npm test
 npm run test:consumer
+npm run test:transport
 ```
 
 `npm test` 针对 npm 已发布的 `@a2a-js/sdk@1.3.0` 运行 33 个 `node:test` 用例。
 `npm run test:consumer` 构建并打包核心包与适配包，把它们与 `@a2a-js/sdk@1.3.0` 安装到
 临时项目，运行客户端/服务端冒烟测试并检查 TypeScript 消费者类型。
+`npm run test:transport`（或在仓库根目录运行 `npm run test:a2a`）用官方
+agent-card、JSON-RPC 与 REST handler 启动真实 Express 服务端，再由官方
+`ClientFactory` 经回环 HTTP 驱动，验证 JSON-RPC 一元与流式响应、HTTP+JSON 一元调用、
+W3C 链路传播、服务端 Span 父关系、流事件/结束 Span 与客户端 Metric；无需 Docker、
+外部网络或凭据。
 
 ## 限制
 

@@ -222,12 +222,19 @@ npm run typecheck
 npm run build
 npm test
 npm run test:consumer
+npm run test:transport
 ```
 
 `npm test` runs 33 `node:test` cases against published `@a2a-js/sdk@1.3.0`.
 `npm run test:consumer` builds and packs the core and adapter, installs them
 with `@a2a-js/sdk@1.3.0` in a temporary project, runs a smoke client/server,
 and type-checks the TypeScript consumer.
+`npm run test:transport` (or `npm run test:a2a` at the repository root) starts a
+real Express server with the official agent-card, JSON-RPC, and REST handlers
+and drives it through the official `ClientFactory` over loopback HTTP. It
+checks JSON-RPC unary and streaming responses plus HTTP+JSON unary, W3C trace
+propagation, server span parenting, stream event/end spans, and client metrics
+without Docker, external network access, or credentials.
 
 ## Limitations
 

@@ -181,12 +181,19 @@ npm run typecheck
 npm run build
 npm test
 npm run test:consumer
+npm run test:transport
 ```
 
 `npm test` runs 33 `node:test` cases against the published
 `@a2a-js/sdk@1.3.0` package. The consumer smoke test builds and packs both local
 packages and verifies that an application can install them with the official
 1.3.0 SDK and run an observed client and server without duplicate packages.
+`npm run test:transport` starts a real Express server with the official agent
+card, JSON-RPC, and REST handlers, then drives it through the official
+`ClientFactory` over loopback HTTP. It verifies JSON-RPC unary and streaming
+responses plus HTTP+JSON unary, W3C trace propagation, server span parenting,
+stream event/end spans, and client metrics. The root `npm run test:a2a` command
+runs the same smoke test. It needs no Docker, network access, or credentials.
 
 ## Limitations
 
