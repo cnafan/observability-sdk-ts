@@ -79,6 +79,14 @@ function createFakeExporter(kind) {
   return { exporter, state };
 }
 
+function captureWarnings(t) {
+  const original = console.warn;
+  const messages = [];
+  console.warn = (...args) => { messages.push(args.map(String).join(" ")); };
+  t.after(() => { console.warn = original; });
+  return messages;
+}
+
 function createSdk(overrides = {}) {
   const traces = createFakeExporter("trace");
   const metrics = createFakeExporter("metric");
@@ -469,6 +477,63 @@ test("close during updateExporters shuts down the replacement without installing
   assert.equal(sdk.spanExporter.holder.exporter, traces.exporter);
   assert.equal(sdk.runtimeStatus().reconfiguring, false);
   assert.equal(sdk.runtimeStatus().closed, true);
+});
+
+test("updateExporters merges a partial update with the active exporter options", async (t) => {
+  const { sdk } = createSdk();
+  t.after(() => sdk.close());
+  assert.equal(await sdk.updateExporters(resolved({
+    endpoint: "http://127.0.0.1:4417",
+    protocol: "http/protobuf",
+    headers: { "x-test": "first" },
+  })), true);
+  // Only the fields that are set are replaced; the endpoint and protocol stay active.
+  assert.equal(await sdk.updateExporters(new SdkConfig({ headers: { "x-test": "second" } })), true);
+  const summary = sdk.diagnosticSummary();
+  assert.equal(summary.endpointOrigin, "http://127.0.0.1:4417");
+  assert.equal(summary.protocol, "http/protobuf");
+  assert.equal(summary.serviceName, "sdk-test");
+  assert.equal(sdk.runtimeStatus().reconfiguring, false);
+});
+
+test("exporter update and close diagnostics name the failure without echoing secrets", async (t) => {
+  const warnings = captureWarnings(t);
+  const { sdk, traces, logs } = createSdk();
+  assert.equal(await sdk.updateExporters(new SdkConfig({ endpoint: "http://user:secret@127.0.0.1:4317" })), false);
+  assert.equal(warnings.at(-1),
+    'Observation exporter update failed reason=INVALID_CONFIG error="Invalid OTLP endpoint (option "endpoint"): ' +
+    'user information is not allowed; pass credentials through headers"');
+  assert.equal(warnings.at(-1).includes("secret"), false);
+
+  // Buffered records that fail to export during close are reported once per signal
+  // and never reject; an exporter whose shutdown fails still rejects.
+  traces.state.mode = "fail";
+  logs.state.shutdownError = new Error("synthetic log shutdown failure");
+  record(sdk);
+  await assert.rejects(sdk.close(), /synthetic log shutdown failure/);
+  assert.equal(sdk.runtimeStatus().closed, true);
+  assert.equal(traces.state.shutdownCalls, 1);
+  assert.equal(logs.state.shutdownCalls, 1);
+  const text = warnings.join("\n");
+  assert.match(text, /Observation export failed during close signal=trace: buffered records were dropped/);
+  assert.doesNotMatch(text, /signal=metric: buffered records/);
+  assert.doesNotMatch(text, /signal=log: buffered records/);
+  // close() is idempotent and keeps reporting the same shutdown failure.
+  await assert.rejects(sdk.close(), /synthetic log shutdown failure/);
+  assert.equal(logs.state.shutdownCalls, 1);
+});
+
+test("close succeeds when buffered records export cleanly and is idempotent", async (t) => {
+  const warnings = captureWarnings(t);
+  const { sdk, traces, metrics, logs } = createSdk();
+  record(sdk);
+  await sdk.close();
+  await sdk.close();
+  assert.equal(sdk.runtimeStatus().closed, true);
+  assert.equal(traces.state.shutdownCalls, 1);
+  assert.equal(metrics.state.shutdownCalls, 1);
+  assert.equal(logs.state.shutdownCalls, 1);
+  assert.equal(warnings.join("\n").includes("during close"), false);
 });
 
 test("histogramAggregation selects explicit seconds buckets or exponential histograms", async (t) => {
