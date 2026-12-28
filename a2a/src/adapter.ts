@@ -47,6 +47,7 @@ import {
 } from "openan-observability-sdk";
 import {
   eventAttributes,
+  inheritedServerEventAttributes,
   isStreamingOperation,
   isSupportedOperation,
   normalizeTraceHeaders,
@@ -96,7 +97,9 @@ interface CallState {
   readonly startedAt: number;
   readonly streaming: boolean;
   readonly provided: Readonly<Record<string, unknown>>;
+  readonly acceptedAttributes: Readonly<Record<string, unknown>>;
   lastEvent: unknown;
+  sawDone: boolean;
   finished: boolean;
 }
 
@@ -106,6 +109,7 @@ interface CallFailure {
 
 const CLIENT_DURATION_METRIC = "gen_ai.client.operation.duration";
 const STREAMING_DURATION_METRIC = "gen_ai.agent.a2a.streaming.duration";
+const CANCELLATION_ERROR_TYPE = "CancellationException";
 const WARNING_PREFIX = "OpenAN A2A observability: ";
 
 /**
@@ -454,9 +458,9 @@ function beginCall(
     ...requestAttributes(operation, payload),
   };
   const provided = providerValues(config, operation, payload, side);
-  let span: ObservationSpan;
+  let started: StartedSpan;
   if (side === "client") {
-    span = startSpan(observe, operation, SignalKind.CLIENT, base, provided);
+    started = startSpan(observe, operation, SignalKind.CLIENT, base, provided);
   } else {
     let parent: Context = ROOT_CONTEXT;
     try {
@@ -465,10 +469,11 @@ function beginCall(
     } catch (error) {
       warn(`failed to extract trace context for ${operation}; starting a root span`, error);
     }
-    span = context.with(parent, () =>
+    started = context.with(parent, () =>
       startSpan(observe, operation, SignalKind.SERVER, base, provided),
     );
   }
+  const { span, attributes: acceptedAttributes } = started;
   if (!span.valid) return undefined;
   return {
     operation,
@@ -478,7 +483,9 @@ function beginCall(
     startedAt: performance.now(),
     streaming: isStreamingOperation(operation),
     provided,
+    acceptedAttributes,
     lastEvent: undefined,
+    sawDone: false,
     finished: false,
   };
 }
@@ -532,6 +539,7 @@ async function* observeStream(
         throw error;
       }
       if (next.done) {
+        state.sawDone = true;
         sourceClosed = true;
         break;
       }
@@ -566,9 +574,13 @@ function observeEvent(
   if (state.finished) return;
   const name = `${state.operation}-event`;
   const kind = state.side === "client" ? SignalKind.CLIENT : SignalKind.SERVER;
-  const base = eventAttributes(state.operation, event);
+  const eventBase = eventAttributes(state.operation, event);
+  const base =
+    state.side === "server"
+      ? { ...inheritedServerEventAttributes(state.acceptedAttributes), ...eventBase }
+      : eventBase;
   const extra = providerEventAttributes(state.operation, state.provided);
-  const span = startSpan(observe, name, kind, base, extra, state.span);
+  const { span } = startSpan(observe, name, kind, base, extra, state.span);
   if (!span.valid) return;
   notify(config, name, state.payload, event, span);
   span.ok();
@@ -584,9 +596,17 @@ function finishCall(
 ): void {
   if (state.finished) return;
   state.finished = true;
-  const failed = failure !== undefined;
+  // A SERVER stream that closes without reaching the iterator's done result
+  // was stopped by its consumer; record the Java adapter's cancellation.
+  const cancelled =
+    state.side === "server" && state.streaming && failure === undefined && !state.sawDone;
+  const failed = failure !== undefined || cancelled;
   const error = failure?.error;
-  const type = failed ? errorType(error) : undefined;
+  const type = cancelled
+    ? CANCELLATION_ERROR_TYPE
+    : failure !== undefined
+      ? errorType(error)
+      : undefined;
   const kind = state.side === "client" ? SignalKind.CLIENT : SignalKind.SERVER;
   let endSpan: ObservationSpan | undefined;
   try {
@@ -607,8 +627,8 @@ function finishCall(
       endSpan?.attributes({ "error.type": type });
       state.span.attributes({ "error.type": type });
     }
-    if (endSpan !== undefined) applyOutcome(endSpan, failure);
-    applyOutcome(state.span, failure);
+    if (endSpan !== undefined) applyOutcome(endSpan, error, failed);
+    applyOutcome(state.span, error, failed);
     if (state.side === "client") recordDuration(observe, state, type);
   } finally {
     endSpan?.close();
@@ -644,6 +664,11 @@ function notify(
   }
 }
 
+interface StartedSpan {
+  readonly span: ObservationSpan;
+  readonly attributes: Readonly<Record<string, unknown>>;
+}
+
 /**
  * Creates a span with provider attributes and falls back to the protocol-only
  * attributes when the core rejects the merged set. `base` wins over `extra`;
@@ -656,23 +681,26 @@ function startSpan(
   base: Readonly<Record<string, unknown>>,
   extra: Readonly<Record<string, unknown>>,
   parent?: ObservationSpan,
-): ObservationSpan {
-  if (!observe.isEnabled()) return observe.trace(name, kind, base, parent);
+): StartedSpan {
+  if (!observe.isEnabled()) {
+    return { span: observe.trace(name, kind, base, parent), attributes: base };
+  }
   if (Object.keys(extra).length > 0) {
-    const span = observe.trace(name, kind, { ...extra, ...base }, parent);
-    if (span.valid) return span;
+    const attributes = { ...extra, ...base };
+    const span = observe.trace(name, kind, attributes, parent);
+    if (span.valid) return { span, attributes };
     warn(`attributes were rejected for ${name}; using protocol attributes only`);
   }
-  return observe.trace(name, kind, base, parent);
+  return { span: observe.trace(name, kind, base, parent), attributes: base };
 }
 
-function applyOutcome(span: ObservationSpan, failure: CallFailure | undefined): void {
-  if (failure === undefined) {
+function applyOutcome(span: ObservationSpan, error: unknown, failed: boolean): void {
+  if (!failed) {
     span.ok();
     return;
   }
-  if (failure.error instanceof Error) {
-    span.error(failure.error);
+  if (error instanceof Error) {
+    span.error(error);
   } else {
     span.error();
   }
