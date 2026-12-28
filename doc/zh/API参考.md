@@ -19,7 +19,7 @@ TypeScript SDK 以 Java 核心 SDK v1.0.0 为行为基线。信号定义与 Java
 - `sdk.diagnosticSummary()` 返回冻结的字符串 map：`endpointOrigin`、`protocol`、`serviceName`、`metricInterval`、`exportTimeout`、`histogramAggregation`、`captureA2aPayloads`、`redactSensitiveData`、`sampler`、`endpointSource`、`protocolSource`、`serviceNameSource`、`metricIntervalSource`、`exportTimeoutSource`、`headersSource`、`histogramAggregationSource`、`samplerSource` 与 `sdkVersion`。当采样器是比例采样器时，map 还包含 `samplerArg` 与 `samplerArgSource`。`endpointOrigin` 保留配置的原始 authority（`scheme://authority`，保留主机大小写与显式默认端口），不是 URL 归一化后的 origin。`metricInterval` 与 `exportTimeout` 使用 Java `Duration.toString()` 风格，例如 `PT1M`、`PT1H`、`PT10S`、`PT1M30S`、`PT0S`。来源为 `builder`、`environment` 或 `default`。对于 Provider 固定项的诊断字段（`serviceName`、`metricInterval`、`histogramAggregation`、`sampler`、`samplerArg`），`updateExporters` 后报告的来源仍是启动时的来源；导出配置项的来源反映当前生效配置。`sdkVersion` 从 `package.json` 读取，不可用时为 `"unknown"`。不包含 Endpoint 路径、Header 值或 TLS 材料。
 - `sdk.exportFailureCounts()` 返回冻结的累计失败导出批次数 `{ trace, metric, log }`，不会因 flush 或 Exporter 更新清零。队列丢弃、被拒绝的输入与未到达 Exporter 的失败不计入。
 - `sdk.flush(timeoutMillis?)` / `sdk.forceFlush(timeoutMillis?)` 刷新所有 Provider；Provider flush 失败或超时，或自上次 flush 以来有 Exporter 失败时返回 `false`。默认超时 30000 毫秒；`timeoutMillis` 必须是非负有限数值，否则抛出 `TypeError`。每次 flush 会更新下一次 flush 使用的失败基线，但不会清零 `exportFailureCounts()`。
-- `sdk.close()` 刷新并关闭 Provider，幂等，重复调用返回同一 Promise，且不会改变配置的 `enabled` 开关。
+- `sdk.close()` 刷新并关闭 Provider，并退役所有 Exporter。它幂等，重复调用返回同一 Promise，且不会改变配置的 `enabled` 开关。最后一次刷新中的导出失败会以 `Observation export failed during close signal=<trace|metric|log>: buffered records were dropped` 告警报告且不会 reject（缓冲记录本就会丢弃）；其他 Provider 或 Exporter 关闭失败会使返回的 Promise reject。
 - `sdk.updateExporters(config)` 替换既有管线使用的 Exporter，见下文。
 - `sdk.getTracerProvider()`、`sdk.getMeterProvider()`、`sdk.getLoggerProvider()` 返回 SDK 自有的 OpenTelemetry Provider，供第三方埋点使用。SDK 创建的遥测使用 `a2at.observability` Scope；第三方埋点自行选择 Scope 名称并控制启停与生命周期。
 
@@ -59,7 +59,8 @@ TypeScript SDK 以 Java 核心 SDK v1.0.0 为行为基线。信号定义与 Java
 
 ### 替换 Exporter
 
-`sdk.updateExporters(config)` 返回 `Promise<boolean>`。SDK 已关闭、正在重新配置、配置解析或 Exporter 构建失败、Provider 固定项不同，或切换前 Provider flush 失败或超时时返回 `false`。只允许修改 `endpoint`、`protocol`、`headers`、`exportTimeoutMillis` 与 TLS 凭据。Provider 固定项为 `serviceName`、`metricIntervalMillis`、`histogramAggregation`、`captureA2aPayloads`、`redactSensitiveData`、`spanBatch`、`logBatch`、`sampler`、`samplerArg`。`enabled` 既不比较也不应用。
+`sdk.updateExporters(config)` 返回 `Promise<boolean>`，接受 `SdkConfig` 或普通选项对象。未设置的选项沿用当前生效的 Exporter 配置，因此 `{ headers }` 这样的部分更新只替换 Header；传入 `SdkConfig` 时仍像 `start()` 一样与 `process.env` 合并。SDK 已关闭、正在重新配置、配置解析或 Exporter 构建失败、Provider 固定项不同，或切换前 Provider flush 失败或超时时返回 `false`。只允许修改 `endpoint`、`protocol`、`headers`、`exportTimeoutMillis` 与 TLS 凭据。Provider 固定项为 `serviceName`、`metricIntervalMillis`、`histogramAggregation`、`captureA2aPayloads`、`redactSensitiveData`、`spanBatch`、`logBatch`、`sampler`、`samplerArg`。`enabled` 既不比较也不应用。每次失败的更新输出一行 `console.warn`：`Observation exporter update failed reason=<REASON>`，reason 为 `INVALID_CONFIG`、`SDK_CLOSED`、`UPDATE_IN_PROGRESS`、`PROVIDER_SETTINGS_CHANGED`（后接 `changed=<settings>`）、`EXPORTER_INIT_FAILED`、`FLUSH_FAILED`、`EXPORTER_SHUTDOWN_FAILED` 或 `INTERNAL_ERROR`；配置错误会附带脱敏后的 `error="<message>"`，不包含 Endpoint、Header 值或文件路径。
+
 
 方法先构建替换 Exporter、刷新当前 Provider，再一次性替换三个 Exporter。切换前 flush 使用替换配置的 `exportTimeoutMillis`；为 `0` 时使用 30000 毫秒。若 flush 失败或超时，或刷新期间 SDK 关闭，新 Exporter 会被关闭，更新失败且不会安装。安装完成后，旧 Exporter 关闭失败会让更新返回 `false`，但不会回滚替换；`diagnosticSummary()` 反映当前生效配置。已退役 Exporter 会等待在途导出完成后再关闭。
 
@@ -181,7 +182,7 @@ executor.execute(() =&gt; {
 
 ## 校验、载荷与诊断
 
-结构化信号拒绝不会向调用方抛异常。`console.warn` 只输出固定消息：`trace`、`metric`、`log`、`general_log` 使用 `Observation <signal> rejected reason=<REASON>`；`ObservationSpan.attributes` 使用 `Observation span attributes rejected reason=<REASON>`；enrich/borrow 使用 `A2A span attributes rejected reason=<REASON>` 或 `A2A span handle rejected reason=<REASON>`。reason 为 `UNKNOWN_SIGNAL`、`INVALID_KIND`、`INVALID_ATTRIBUTE`、`INVALID_TYPE`、`INVALID_VALUE`、`MISSING_REQUIRED_ATTRIBUTE`、`INVALID_EXTENSION`、`INVALID_ARGUMENT` 或 `INTERNAL_ERROR` 之一，不包含调用方传入的名称或值。
+结构化信号拒绝不会向调用方抛异常。`console.warn` 输出固定格式的消息：`trace`、`metric`、`log`、`general_log` 使用 `Observation <signal> rejected reason=<REASON> name="<signal name>" attribute="<attribute>"`；`ObservationSpan.attributes` 使用 `Observation span attributes rejected reason=<REASON> attribute="<attribute>"`；enrich/borrow 使用 `Observation A2A span attributes rejected ...` 或 `Observation A2A span handle rejected ...`。`name` 与 `attribute` 标识被拒绝的信号或属性，未知时省略；标识符最多 128 个字符，永不包含属性值、载荷或 Header 值。reason 为 `UNKNOWN_SIGNAL`、`INVALID_KIND`、`INVALID_ATTRIBUTE`、`INVALID_TYPE`、`INVALID_VALUE`、`MISSING_REQUIRED_ATTRIBUTE`、`INVALID_EXTENSION`、`INVALID_ARGUMENT` 或 `INTERNAL_ERROR` 之一。
 
 `redactSensitiveData` 默认关闭。清理始终把普通字符串截断到 2048 字符、把 A2A 载荷/消息正文截断到 16384 字符。开启脱敏时，载荷中的带引号凭据值会被屏蔽并保留引号；URL 用户信息、查询参数与 fragment 会被移除。`captureA2aPayloads=false` 时，在完整校验后移除 `gen_ai.agent.a2a.request` 与 `gen_ai.agent.a2a.response`，并把 `message` 日志正文替换为 `[REDACTED]`。
 

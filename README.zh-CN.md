@@ -279,13 +279,14 @@ Trace、Metric、Log 三个 Provider 共用同一个 Resource。`service.instanc
 - `sdk.signalDefinitionVersions()` 返回冻结的 `{ a2at: "1.0.0", agent: "1.0.0", workflow: "1.0.0" }`。
 - `sdk.diagnosticSummary()` 返回冻结的字符串 map，包含 Java `SdkConfig` 键以及 TypeScript 采样器键：`endpointOrigin`、`protocol`、`serviceName`、`metricInterval`、`exportTimeout`、`histogramAggregation`、`captureA2aPayloads`、`redactSensitiveData`、`sampler`、`endpointSource`、`protocolSource`、`serviceNameSource`、`metricIntervalSource`、`exportTimeoutSource`、`headersSource`、`histogramAggregationSource`、`samplerSource` 与 `sdkVersion`。对于比例采样器，还包含 `samplerArg` 与 `samplerArgSource`。`endpointOrigin` 保留配置的原始 authority（`scheme://authority`，保留主机大小写与显式默认端口），不是 URL 归一化后的 origin。`metricInterval` 与 `exportTimeout` 使用 Java `Duration.toString()` 风格，例如 `PT1M`、`PT1H`、`PT10S`、`PT1M30S`、`PT0S`。对于 Provider 固定项的诊断字段（`serviceName`、`metricInterval`、`histogramAggregation`、`sampler`、`samplerArg`），`updateExporters` 后报告的来源仍是启动时的来源；导出配置项的来源反映当前生效配置。`sdkVersion` 从 `package.json` 读取，不可用时为 `"unknown"`。不包含 Endpoint 路径、Header 或 TLS 材料。
 - `sdk.exportFailureCounts()` 返回冻结的累计失败导出批次数 `{ trace, metric, log }`，不会因 `flush()` 或 `updateExporters()` 清零。
-- `sdk.flush(timeoutMillis?)` / `sdk.forceFlush(timeoutMillis?)` 在 Provider `forceFlush` 失败或超时，或自上次 flush 以来有 Exporter 失败时返回 `false`。`sdk.close()` 幂等，并刷新、关闭 Provider。
+- `sdk.flush(timeoutMillis?)` / `sdk.forceFlush(timeoutMillis?)` 在 Provider `forceFlush` 失败或超时，或自上次 flush 以来有 Exporter 失败时返回 `false`。`sdk.close()` 幂等，会刷新并关闭 Provider、退役所有 Exporter；最后一次刷新中的导出失败以 `Observation export failed during close ...` 告警报告，其他关闭失败会使返回的 Promise reject。
 
 `SdkConfig.diagnosticSummary(environ?)` 返回同样的字符串键配置摘要，但不含 SDK 版本与 Provider 固定来源覆盖。时长值使用 Java `Duration.toString()` 风格：`60000` 毫秒为 `PT1M`，`3600000` 毫秒为 `PT1H`，`10000` 毫秒为 `PT10S`，`90000` 毫秒为 `PT1M30S`，`0` 毫秒为 `PT0S`。
 
 ### 替换 Exporter
 
-`sdk.updateExporters(config)` 会先构建替换 Exporter、刷新当前 Provider，再替换既有 Trace、Metric、Log 管线使用的 Exporter。SDK 已关闭、正在重新配置、配置无法解析、Exporter 构建失败、Provider 固定项不同、切换前 Provider flush 失败或超时，或该 flush 期间 SDK 被关闭时，返回 `false`。只允许修改 `endpoint`、`protocol`、`headers`、`exportTimeoutMillis` 与 TLS 凭据。Provider 固定项包括 `serviceName`、`metricIntervalMillis`、`histogramAggregation`、`captureA2aPayloads`、`redactSensitiveData`、`spanBatch`、`logBatch`、`sampler` 与 `samplerArg`。`enabled` 既不比较也不应用。
+`sdk.updateExporters(config)` 会先构建替换 Exporter、刷新当前 Provider，再替换既有 Trace、Metric、Log 管线使用的 Exporter。未设置的选项沿用当前生效的 Exporter 配置，`{ headers }` 这样的部分更新只替换 Header。SDK 已关闭、正在重新配置、配置无法解析、Exporter 构建失败、Provider 固定项不同、切换前 Provider flush 失败或超时，或该 flush 期间 SDK 被关闭时，返回 `false`；每次失败的更新还会输出一行 `Observation exporter update failed reason=<REASON>` 告警，说明原因且不回显敏感信息。只允许修改 `endpoint`、`protocol`、`headers`、`exportTimeoutMillis` 与 TLS 凭据。Provider 固定项包括 `serviceName`、`metricIntervalMillis`、`histogramAggregation`、`captureA2aPayloads`、`redactSensitiveData`、`spanBatch`、`logBatch`、`sampler` 与 `samplerArg`。`enabled` 既不比较也不应用。
+
 
 如果在切换前 flush 期间 SDK 被关闭，新 Exporter 会被关闭，更新失败且不会安装。安装完成后，旧 Exporter 关闭失败会让更新返回 `false`，但不会回滚替换；`diagnosticSummary()` 反映当前生效的配置。已退役 Exporter 会等待在途导出完成后再关闭。
 
