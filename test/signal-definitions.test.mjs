@@ -26,16 +26,18 @@ import { loadCatalog, resolveSpanDefinition, shortName } from "../dist/definitio
 import { ValidationFailure } from "../dist/validation.js";
 
 const CONFIG_DIR = new URL("../src/config/", import.meta.url);
+// Git may check the YAML files out with LF or CRLF line endings. Hash the
+// normalized content so the parity check is identical on every platform.
 const JAVA_PARITY_HASHES = {
-  "a2at.yaml": "cda34b95c7ebce21b20d5992ca21cd026587e25ea008af652f95e20748a8cc07",
-  "agent.yaml": "bb9f2015849ce03aa8722b89d95e21359a8f073d9689049d9e5b1dc9b0160e51",
-  "workflow.yaml": "e0ad390e9df3909dded3f42f75458d78cf816501badae119681d828f80c6eb88",
+  "a2at.yaml": "8d9fe36e0f6aec86faf696692ac83daf4fc78853b7b67dedda4fe74b9718a530",
+  "agent.yaml": "2ac9f19634423054a699bd7748ce5db0c52e84de120b9b739cca0d5b411edd92",
+  "workflow.yaml": "817e8ea775bab847d9a85e101d9fa4cd9d89b63b0020bdfe0ad65ec4b2530e08",
 };
 
-test("bundled YAML is byte-identical to the Java v1.0.0 zh resources", () => {
+test("bundled YAML matches the Java v1.0.0 zh resources after newline normalization", () => {
   for (const [name, expected] of Object.entries(JAVA_PARITY_HASHES)) {
-    const data = readFileSync(new URL(name, CONFIG_DIR));
-    assert.equal(createHash("sha256").update(data).digest("hex"), expected, name);
+    const text = readFileSync(new URL(name, CONFIG_DIR), "utf8").replace(/\r\n/g, "\n");
+    assert.equal(createHash("sha256").update(text, "utf8").digest("hex"), expected, name);
   }
 });
 
