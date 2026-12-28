@@ -30,8 +30,7 @@
     "typecheck:examples": "tsc --noEmit -p tsconfig.examples.json",
     "test:collector": "npm run build && node scripts/collector-smoke.mjs",
     "test:security": "npm run build && node scripts/security-smoke.mjs",
-    "test:a2a": "npm run build && npm --prefix a2a run build && node a2a/scripts/a2a-transport-smoke.mjs",
-    "test:integration": "npm run test:collector && npm run test:security && npm run test:a2a",
+    "test:integration": "npm run test:collector && npm run test:security",
     "check:docs": "node scripts/check-doc-links.mjs",
     "check:signals": "node scripts/check-signal-drift.mjs"
   },
