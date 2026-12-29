@@ -187,6 +187,33 @@ if (saved) {
 
 `TaskTraceContext.fromHeaders(headers)` 会校验存储的 Header，忽略其他字段（baggage、authorization、任务数据），没有有效 Span 上下文时返回 `undefined`。
 
+## 日志桥接
+
+`OpenanLogBridge`（也可通过工厂 `createLogBridge(observe, options)` 创建）用于把任意日志框架接入 SDK 的日志信号，不引入新依赖。它对齐 Java Log4j2 Appender 的 marker 过滤、MDC 转 attributes、远程 Trace 回退以及结构化/通用两种模式：
+
+- `new OpenanLogBridge(observe, { eventName, general?, marker? })`：`eventName` 为配置的日志名称（`message`、`workflow`、`step`、`substep`、`agent.lcm` 或通用模式的自定义事件名）。`general: true` 使用 `observe.logRecord`（带时间戳与异常的通用日志）；默认结构化模式使用 `observe.log`（按配置的信号规则校验，不带时间戳与异常）。设置 `marker` 后，`emit` 只转发 `record.marker` 与之相等的记录；便捷方法（`trace` 至 `fatal`）默认附带配置的 marker。
+- `emit({ severity, body, attributes?, timestamp?, exception?, context?, marker? })`：记录被桥接接受（marker 匹配且 SDK 启用）时返回 `true`；被过滤或 SDK 禁用时返回 `false`。桥接参数格式错误会抛出 `TypeError`；属性被 SDK 拒绝时保持原有不抛异常的行为，并输出既有的 `Observation ... rejected` 警告。
+- `trace/debug/info/warn/error/fatal(body, attributes?, { timestamp?, exception?, context?, marker? })` 是映射到 `TRACE` 至 `FATAL` 的快捷方法；其他任意严重级别字符串（大小写不敏感）映射为 `TRACE`，与 Java Appender 的回退行为一致。
+
+属性会被浅拷贝，`traceId`/`spanId` 始终从导出的属性中移除。若二者都是合法的小写 W3C hex（32 位与 16 位），桥接会构造 remote sampled `SpanContext` 并附加到日志上下文：结构化模式下该远程上下文覆盖当前 Span；通用模式下传入 `context`（或 active context）中存在有效 Span 时优先使用当前上下文，否则才使用远程上下文，与 Java Appender 一致。通用模式把 `timestamp` 与 `exception` 传给 `logRecord`；结构化模式会忽略它们，因为 `observe.log` 不接受这两个参数。`context` 可携带显式的 OpenTelemetry 上下文，缺省时使用 active context。SDK 关闭后的行为与门面本身一致：`isEnabled()` 仍为 `true`，因此 `emit` 返回 `true`，记录由 SDK 丢弃且不抛异常。
+
+<pre><code>import { OpenanLogBridge } from "openan-observability-sdk";
+
+const bridge = new OpenanLogBridge(observe, {
+  eventName: "workflow",
+  marker: "OPENAN",
+});
+bridge.info("workflow started", {
+  "workflow.id": "wf-1",
+  "workflow.type": "diagnosis",
+  "workflow.status": "RUNNING",
+});
+</code></pre>
+
+完整可运行的示例见 [examples/log_bridge.ts](examples/log_bridge.ts)，覆盖结构化与通用两种模式、marker 过滤、远程 Trace 回退以及时间戳/异常转发。
+
+框架接入示例见 [examples/pino_log_bridge.ts](examples/pino_log_bridge.ts) 与 [examples/winston_log_bridge.ts](examples/winston_log_bridge.ts)（两种日志框架都是本仓库的可选开发依赖）：前者适配 pino 的目标流，后者适配 winston Transport；两者都会把框架字段映射为日志属性，仅在通用模式下转发时间戳与异常，并使用 marker 避免未 opt-in 的记录进入 OpenAN。
+
 ## OTLP 配置
 
 TypeScript 配置 API 中的时长单位为毫秒。显式 `SdkConfig` 选项优先于非空环境变量值，环境变量值优先于默认值；每个配置项独立解析。显式 `headers` 会整体替换环境变量 Header 集合，而不是与其合并。
